@@ -25,7 +25,9 @@ pub struct Selection {
 
 impl Selection {
     pub fn validate(&self) -> Result<(), String> {
-        crate::forge_official::ensure_supported_forge_release(&self.minecraft, &self.forge)
+        tl_loader::forge_family::reviewed_forge_release(&self.minecraft, &self.forge)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 }
 
