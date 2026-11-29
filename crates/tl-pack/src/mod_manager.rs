@@ -395,9 +395,9 @@ pub fn resolve(selection: &Selection, project: &str, version: &str) -> Result<In
             let project = project.ok_or("Required Modrinth project missing")?;
             project_versions(&client, selection, project)?
                 .into_iter()
-                .find(|version| version.version_type == "release")
+                .next()
                 .ok_or_else(|| {
-                    format!("No exact compatible release for required project {project}")
+                    format!("No exact compatible version for required project {project}")
                 })?
         };
         valid_id(&selected.project_id)?;
