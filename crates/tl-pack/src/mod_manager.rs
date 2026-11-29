@@ -220,6 +220,11 @@ fn project_versions(
 fn safe_file(file: &Download) -> bool {
     crate::curseforge::safe_mod_file_name(&file.filename)
         && file.filename.is_ascii()
+        && file
+            .filename
+            .split('.')
+            .next()
+            .is_some_and(|stem| !stem.is_empty() && !stem.ends_with(' '))
         && !file.filename.contains(['<', '>', '"', '|', '?', '*', '~'])
         && approved_modrinth_url(&file.url)
         && file.size > 0
@@ -305,7 +310,7 @@ impl<'a> Resolution<'a> {
             };
         }
         let mut primary = version.files.iter().filter(|file| file.primary);
-        let file = primary.next().or_else(|| match version.files.as_slice() {
+        let file = primary.next().or(match version.files.as_slice() {
             [only] => Some(only),
             _ => None,
         });
@@ -676,6 +681,7 @@ mod tests {
             "mods/evil.jar",
             "C:\\evil.jar",
             "CON.jar",
+            "CON .jar",
             "file:ads.jar",
             "evil?.jar",
             "EVIL~1.jar",
