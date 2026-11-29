@@ -17,5 +17,4 @@ sha1 = "0.10"
 tl-game = { path = "../tl-game" }
 tl-loader = { path = "../tl-loader" }
 
-[dev-dependencies]
 tempfile = "3"

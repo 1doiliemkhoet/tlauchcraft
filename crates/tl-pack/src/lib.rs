@@ -12,6 +12,7 @@ pub mod installed_import;
 pub mod instance_manifest;
 pub mod lan_compat;
 pub mod manual_import;
+pub mod mod_manager;
 pub mod modrinth;
 pub mod modrinth_search;
 pub mod normalized;
