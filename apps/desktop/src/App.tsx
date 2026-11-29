@@ -1,5 +1,6 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
+import ContentCatalog from './ContentCatalog';
 import { Activity, Box, CircleHelp, Download, FolderArchive, Gamepad2, HardDrive, LayoutDashboard, Monitor, Palette, Play, Settings2, ShieldAlert, Terminal, Trash2, Users, Wifi, XCircle } from 'lucide-react';
 import { backendError, installFailure, terminalInstallEvent, canPlayInstance, canCancelInstall, validateJavaForm, backendStatusLine, backendStatusSignature, isInstallPending, downloadEventsForView, statusPollInterval } from './desktopState';
 import { EMPTY_CAPABILITIES, negotiate, operations, safeArchive, safePercent, subscribeProgress, type Capabilities, type Feature, type GameInstance, type OfflineProfile, type ProgressEvent, type PackMetadata, type CurseForgeResolveReport, type CurseForgeStageReport, type StagedPackReceipt, type InstalledPackMod, type JavaSettings, type MemoryInfo, type GameStatus, type LaunchPreflight } from './backend';
@@ -419,7 +420,7 @@ export default function App() {
           </Notice>)}
           {!caps.features.game && <Unavailable feature="game"/>}
         </div>}
-        {page === 'modpacks' && <div className="panel"><div className="panel">
+        {page === 'modpacks' && <div className="panel"><ContentCatalog/><div className="panel">
         <h3>Import Installed CurseForge — Chỉ cần thư mục</h3>
         <p className="muted">Chọn folder modpack CurseForge đã cài đầy đủ, có minecraftinstance.json và mods/. Không cần ZIP gốc, CurseForge API key hay tải lại mod.</p>
         <p className="muted">Launcher dùng metadata local để xác định Minecraft/Forge và danh sách mod, sao chép các JAR cùng cấu hình thường dùng vào instance riêng, hash lại file và không chạm tới saves/worlds gốc. Hỗ trợ release đã kiểm định: Forge 1.16.5 (Java 8) và 1.20.1/47.4.0 (Java 17); gameplay phiên bản mới cần test thực tế.</p>

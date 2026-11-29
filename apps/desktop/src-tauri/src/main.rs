@@ -673,6 +673,20 @@ fn pack_cancel(operation_id: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+async fn modrinth_search(
+    kind: String,
+    query: String,
+    version: String,
+    loader: String,
+) -> Result<Vec<tl_pack::modrinth_search::SearchHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        tl_pack::modrinth_search::search(&kind, &query, &version, &loader)
+    })
+    .await
+    .map_err(|_| "Modrinth search worker failed".to_string())?
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(Arc::new(game_ops::GameState::default()))
@@ -692,6 +706,7 @@ fn main() {
             pack_import_installed_curseforge,
             pack_import_installed_folder,
             pack_cancel,
+            modrinth_search,
             java_settings_get,
             java_settings_save,
             java_memory_info,
