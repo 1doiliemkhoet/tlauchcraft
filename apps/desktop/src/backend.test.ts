@@ -239,3 +239,22 @@ describe('event listener startup race and cleanup', () => {
     expect(cleanup).toHaveBeenCalledTimes(EVENT_NAMES.length - 1);
   });
 });
+
+describe('Modrinth instance install', () => {
+  it('submits the opaque reviewed plan ID and explicit host consent', async () => {
+    const request = {
+      planId: 'native-plan', displayName: 'Forge test',
+      profileId: 'profile', javaPath: '', hostExecutionConsent: true
+    };
+    mockedInvoke.mockResolvedValue({ instance: { id: 'new-instance', state: 'ready' }, java_warning: null });
+    await operations.modInstall(withFeature('mod_manager'), request);
+    expect(mockedInvoke).toHaveBeenCalledWith('mod_manager_install', { request });
+  });
+
+  it('requires a negotiated Mod Manager capability', async () => {
+    await expect(operations.modPlan(
+      EMPTY_CAPABILITIES, { minecraft: '1.20.1', forge: '47.4.0' }, 'mod', 'version'
+    )).rejects.toThrow(BackendUnavailable);
+    expect(mockedInvoke).not.toHaveBeenCalled();
+  });
+});

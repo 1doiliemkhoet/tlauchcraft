@@ -57,7 +57,7 @@ pub fn approved_modrinth_url(url: &str) -> bool {
         && uri.fragment().is_none()
 }
 
-fn stage_copy<R: Read>(
+pub(crate) fn stage_copy<R: Read>(
     mut source: R,
     target: &mut File,
     expected_size: u64,

@@ -1,8 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
-export type Feature = 'profiles' | 'instances' | 'versions' | 'modpacks' | 'pack_inspection' | 'skins' | 'lan' | 'game' | 'settings' | 'downloads';
-export type Capabilities = { schema_version: number; features: Record<Feature, boolean>; provider: string };
+export type Feature = 'profiles' | 'instances' | 'versions' | 'modpacks' | 'pack_inspection' | 'skins' | 'lan' | 'game' | 'settings' | 'downloads' | 'mod_manager';
+export type Capabilities = { schema_version: number; features: Record<Exclude<Feature, 'mod_manager'>, boolean> & { mod_manager?: boolean }; provider: string };
 // Matched to tl-core serde serialization. UUID and DateTime<Utc> serialize as strings.
 export type OfflineProfile = { id: string; username: string; skin_id: string | null; created_at: string; updated_at: string };
 export type LoaderKind = 'vanilla' | 'fabric' | 'forge' | 'neo_forge';
@@ -65,7 +65,26 @@ export type StagedPackReceipt = {
   complete_mod_inventory: boolean; forge_runtime_verified: false; instance_ready: false;
 };
 export type InstalledPackMod = { project_id: number; file_id: number; relative_path: string; actual_sha256: string; bytes: number };
+export type ModSelection = { minecraft: string; forge: string };
+export type ModVersion = { id: string; version_number: string };
+export type ModPlan = {
+  id: string;
+  plan: { selection: ModSelection; mods: {
+    project_id: string; version_id: string; version_number: string;
+    file: { filename: string; size: number };
+  }[] };
+};
+export type ModInstallRequest = {
+  planId: string; displayName: string; profileId: string; javaPath: string; hostExecutionConsent: boolean;
+};
+export type ModInstallResult = { instance: GameInstance; java_warning: string | null };
 export const operations = {
+  modVersions: (c: Capabilities, selection: ModSelection, projectId: string) =>
+    call<ModVersion[]>(c, 'mod_manager', 'mod_manager_versions', { selection, projectId }),
+  modPlan: (c: Capabilities, selection: ModSelection, projectId: string, versionId: string) =>
+    call<ModPlan>(c, 'mod_manager', 'mod_manager_plan', { selection, projectId, versionId }),
+  modInstall: (c: Capabilities, request: ModInstallRequest) =>
+    call<ModInstallResult>(c, 'mod_manager', 'mod_manager_install', { request }),
   listProfiles: (c: Capabilities) => call<OfflineProfile[]>(c, 'profiles', 'profile_list'),
   createProfile: (c: Capabilities, username: string) => call<OfflineProfile>(c, 'profiles', 'profile_create', { username }),
   listInstances: (c: Capabilities) => call<GameInstance[]>(c, 'instances', 'instance_list'),

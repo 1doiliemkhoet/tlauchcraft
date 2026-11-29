@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 mod java_settings;
 mod game_ops;
+mod mod_manager;
 
 #[derive(Serialize)]
 struct Capabilities {
@@ -26,9 +27,9 @@ struct Capabilities {
 fn desktop_capabilities() -> Capabilities {
     // Only advertise registered and persistently backed operations.
     let features = ["profiles", "instances", "versions", "modpacks", "pack_inspection", "skins", "lan",
-        "game", "settings", "downloads"]
+        "game", "settings", "downloads", "mod_manager"]
         .into_iter()
-        .map(|feature| (feature, feature == "profiles" || feature == "instances" || feature == "pack_inspection" || feature == "settings" || feature == "game"))
+        .map(|feature| (feature, feature == "profiles" || feature == "instances" || feature == "pack_inspection" || feature == "settings" || feature == "game" || (feature == "mod_manager" && cfg!(windows))))
         .collect();
     Capabilities { schema_version: CONTRACT_VERSION, provider: "tl-core + tl-storage", features }
 }
@@ -690,6 +691,7 @@ async fn modrinth_search(
 fn main() {
     tauri::Builder::default()
         .manage(Arc::new(game_ops::GameState::default()))
+        .manage(mod_manager::ReviewState::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             desktop_capabilities,
@@ -707,6 +709,9 @@ fn main() {
             pack_import_installed_folder,
             pack_cancel,
             modrinth_search,
+            mod_manager::mod_manager_versions,
+            mod_manager::mod_manager_plan,
+            mod_manager::mod_manager_install,
             java_settings_get,
             java_settings_save,
             java_memory_info,

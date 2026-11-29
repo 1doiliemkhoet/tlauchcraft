@@ -61,6 +61,8 @@ pub struct ForgeInstallRecord {
     /// not authenticated upstream digests. The SQLite receipt anchor protects it.
     #[serde(default = "default_mod_provenance")]
     pub mod_provenance: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modrinth_plan: Option<crate::mod_manager::ReceiptInventory>,
     pub installed_libraries: Vec<InstalledForgeLibrary>,
     pub verified_overrides: Vec<VerifiedOverride>,
     pub native_dlls: Vec<VerifiedOverride>,
@@ -658,6 +660,65 @@ fn publish_with_mod_evidence(
             )
         }
     };
+    publish_audited_forge(
+        stage,
+        destination,
+        evidence,
+        AuditedInventory {
+            installed_mods,
+            mod_provenance,
+            overrides,
+            modrinth_plan: None,
+        },
+        anchor_verified_receipt,
+    )
+}
+
+struct AuditedInventory {
+    installed_mods: Vec<VerifiedModReceipt>,
+    mod_provenance: String,
+    overrides: Vec<VerifiedOverride>,
+    modrinth_plan: Option<crate::mod_manager::ReceiptInventory>,
+}
+
+pub fn publish_forge_from_modrinth(
+    stage: &Path,
+    destination: &Path,
+    plan: &crate::mod_manager::InstallPlan,
+    evidence: ApprovedForgePublishInputs<'_>,
+    anchor_verified_receipt: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<ForgeInstallRecord, String> {
+    if !stage.is_absolute()
+        || plan.selection().minecraft != evidence.selection.minecraft_version
+        || plan.selection().forge != evidence.selection.forge_version
+        || plan.digest()? != evidence.selection.pack_archive_sha256
+    {
+        return Err("Approved Forge execution does not match the reviewed Modrinth plan".into());
+    }
+    verify_tree_symlinks(stage)?;
+    crate::mod_manager::verify_inventory(stage, plan.inventory())?;
+    publish_audited_forge(
+        stage,
+        destination,
+        evidence,
+        AuditedInventory {
+            installed_mods: Vec::new(),
+            mod_provenance: "modrinth-api-sha512/v1".into(),
+            overrides: Vec::new(),
+            modrinth_plan: Some(plan.inventory().clone()),
+        },
+        anchor_verified_receipt,
+    )
+}
+
+fn publish_audited_forge(
+    stage: &Path,
+    destination: &Path,
+    evidence: ApprovedForgePublishInputs<'_>,
+    inventory: AuditedInventory,
+    anchor_verified_receipt: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<ForgeInstallRecord, String> {
+    let minecraft_version = &evidence.selection.minecraft_version;
     let runtime = verify_forge_runtime_for_pack(
         evidence.selection,
         evidence.profile_json,
@@ -703,13 +764,13 @@ fn publish_with_mod_evidence(
     }
     require_patched_client(
         &libraries,
-        &pack.game_version,
+        minecraft_version,
         &evidence.selection.forge_version,
     )?;
     require_all_minecraft_generated_jars(
         &libraries,
         &runtime.java8_launch_version,
-        &pack.game_version,
+        minecraft_version,
     )?;
     verify_natives(stage, "natives")?;
     let native_dlls = collect_verified_natives(stage)?;
@@ -717,7 +778,7 @@ fn publish_with_mod_evidence(
     if version["id"] != runtime.derived_version_id
         || version["mainClass"] != runtime.inherited_version["mainClass"]
         || version["mainClass"].as_str().is_none_or(str::is_empty)
-        || version["inheritsFrom"] != pack.game_version
+        || version["inheritsFrom"] != minecraft_version.as_str()
         || version["javaVersion"]["majorVersion"] != runtime.required_java_major
     {
         return Err("inherited Forge launch metadata invalid".into());
@@ -727,20 +788,21 @@ fn publish_with_mod_evidence(
     fs::create_dir_all(stage.join("logs")).map_err(|e| e.to_string())?;
     let record = ForgeInstallRecord {
         schema: "tl-forge-published/v1".into(),
-        minecraft_version: pack.game_version.clone(),
+        minecraft_version: minecraft_version.clone(),
         forge_version: evidence.selection.forge_version.clone(),
         required_java_major: runtime.required_java_major,
         verified_main_class: runtime.inherited_version["mainClass"]
             .as_str()
             .ok_or("verified Forge main class missing")?
             .to_owned(),
-        archive_sha256: pack.archive_sha256.clone(),
+        archive_sha256: evidence.selection.pack_archive_sha256.clone(),
         version,
         natives_relative_path: "natives".into(),
-        installed_mods,
-        mod_provenance,
+        installed_mods: inventory.installed_mods,
+        mod_provenance: inventory.mod_provenance,
+        modrinth_plan: inventory.modrinth_plan,
         installed_libraries: libraries,
-        verified_overrides: overrides,
+        verified_overrides: inventory.overrides,
         native_dlls,
         minecraft_verified_files: checked,
     };
@@ -937,10 +999,6 @@ pub fn reverify_published_forge(
     verify_receipt_anchor(&bytes, trusted_sha256)?;
     let record: ForgeInstallRecord = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if record.schema != "tl-forge-published/v1"
-        || !matches!(
-            record.mod_provenance.as_str(),
-            "curseforge-api-sha1/v1" | "local-installed-curseforge/v1"
-        )
         || record.minecraft_version.is_empty()
         || record.forge_version.is_empty()
         || !(8..=25).contains(&record.required_java_major)
@@ -956,7 +1014,6 @@ pub fn reverify_published_forge(
         || record.version["inheritsFrom"] != record.minecraft_version
         || record.version["javaVersion"]["majorVersion"] != record.required_java_major
         || record.installed_libraries.is_empty()
-        || record.installed_mods.is_empty()
     {
         return Err("Forge installed marker is not valid for its recorded loader selection".into());
     }
@@ -979,19 +1036,33 @@ pub fn reverify_published_forge(
             None,
         )?;
     }
-    verify_exact_mod_inventory_with_overrides(
-        root,
-        &record.installed_mods,
-        &record.verified_overrides,
-    )?;
-    for file in &record.installed_mods {
-        check_file(
-            root,
-            &file.relative_path,
-            file.bytes,
-            Some(&file.upstream_sha1),
-            Some(&file.observed_sha256),
-        )?;
+    match (record.mod_provenance.as_str(), &record.modrinth_plan) {
+        ("modrinth-api-sha512/v1", Some(plan))
+            if record.installed_mods.is_empty()
+                && record.verified_overrides.is_empty()
+                && record.minecraft_version == plan.selection().minecraft
+                && record.forge_version == plan.selection().forge
+                && record.archive_sha256 == plan.digest()? =>
+        {
+            crate::mod_manager::verify_inventory(root, plan)?;
+        }
+        ("curseforge-api-sha1/v1" | "local-installed-curseforge/v1", None) => {
+            verify_exact_mod_inventory_with_overrides(
+                root,
+                &record.installed_mods,
+                &record.verified_overrides,
+            )?;
+            for file in &record.installed_mods {
+                check_file(
+                    root,
+                    &file.relative_path,
+                    file.bytes,
+                    Some(&file.upstream_sha1),
+                    Some(&file.observed_sha256),
+                )?;
+            }
+        }
+        _ => return Err("Invalid Forge mod receipt provenance".into()),
     }
     for file in &record.verified_overrides {
         reverify_published_override(root, file)?;

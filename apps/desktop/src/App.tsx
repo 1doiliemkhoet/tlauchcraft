@@ -421,7 +421,14 @@ export default function App() {
           </Notice>)}
           {!caps.features.game && <Unavailable feature="game"/>}
         </div>}
-        {page === 'modpacks' && <div className="panel"><ContentCatalog/><div className="panel">
+        {page === 'modpacks' && <div className="panel"><ContentCatalog caps={caps} profiles={profiles} onInstalled={async ({ instance, java_warning }) => {
+          log(`Modrinth instance ${instance.id} đã được xác minh tệp và xuất bản.`);
+          await refresh(caps);
+          setSelectedInstance(instance.id);
+          setSelectedProfile(instance.profile_id);
+          setPage('instances');
+          if (java_warning) setError(`Instance đã cài. Kiểm tra Java trong Settings. ${java_warning}`);
+        }}/><div className="panel">
         <h3>Import Installed CurseForge — Chỉ cần thư mục</h3>
         <p className="muted">Chọn folder modpack CurseForge đã cài đầy đủ, có minecraftinstance.json và mods/. Không cần ZIP gốc, CurseForge API key hay tải lại mod.</p>
         <p className="muted">Launcher dùng metadata local để xác định Minecraft/Forge và danh sách mod, sao chép các JAR cùng cấu hình thường dùng vào instance riêng, hash lại file và không chạm tới saves/worlds gốc. Hỗ trợ release đã kiểm định: Forge 1.16.5 (Java 8) và 1.20.1/47.4.0 (Java 17); gameplay phiên bản mới cần test thực tế.</p>

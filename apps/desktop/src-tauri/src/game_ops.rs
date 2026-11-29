@@ -635,18 +635,63 @@ fn finalize_forge_with_mod_evidence(
     if metadata.loader.kind!="forge" || metadata.loader.version.is_none(){
         return Err("Forge publication requires the original selected pack manifest".into())
     }
-    if cancelled.load(Ordering::Relaxed){
-        return Err("Forge publication cancelled before staging".into())
-    }
-    if db()?.get_profile(profile_id).map_err(|e|e.to_string())?.is_none(){
-        return Err("Persisted offline profile missing".into())
-    }
     let forge_version=metadata.loader.version.clone().ok_or("Missing Forge version")?;
     if metadata.game_version!=approved.selection.minecraft_version
         || forge_version!=approved.selection.forge_version
         || metadata.archive_sha256!=approved.selection.pack_archive_sha256{
         return Err("Original modpack and approved Forge execution differ".into())
     }
+    commit_new_forge_instance(display_name, profile_id, pack_stage, approved, cancelled, false,
+        |target, approved, anchor| match mods {
+            ForgeModEvidence::Provider(resolved) =>
+                tl_pack::forge_publish::publish_forge_from_execution(
+                    pack_stage, target, source_archive, &metadata, resolved, approved, anchor
+                ),
+            ForgeModEvidence::Local(local_mods) =>
+                tl_pack::forge_publish::publish_forge_from_local_execution(
+                    pack_stage, target, source_archive, &metadata, local_mods, approved, anchor
+                ),
+        })
+}
+
+#[cfg(windows)]
+pub(crate) fn finalize_modrinth_instance(
+    display_name: String,
+    profile_id: Uuid,
+    pack_stage: &Path,
+    plan: &tl_pack::mod_manager::InstallPlan,
+    approved: tl_pack::forge_publish::ApprovedForgePublishInputs<'_>,
+    cancelled: &AtomicBool,
+) -> Result<GameInstance, String> {
+    commit_new_forge_instance(
+        display_name, profile_id, pack_stage, approved, cancelled, true,
+        |target, approved, anchor| tl_pack::forge_publish::publish_forge_from_modrinth(
+            pack_stage, target, plan, approved, anchor
+        ),
+    )
+}
+
+fn commit_new_forge_instance(
+    display_name: String,
+    profile_id: Uuid,
+    pack_stage: &Path,
+    approved: tl_pack::forge_publish::ApprovedForgePublishInputs<'_>,
+    cancelled: &AtomicBool,
+    discard_unpublished_intent: bool,
+    publish: impl FnOnce(
+        &Path,
+        tl_pack::forge_publish::ApprovedForgePublishInputs<'_>,
+        &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<tl_pack::forge_publish::ForgeInstallRecord, String>,
+) -> Result<GameInstance, String> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("Forge publication cancelled before staging".into());
+    }
+    if db()?.get_profile(profile_id).map_err(|e| e.to_string())?.is_none() {
+        return Err("Persisted offline profile missing".into());
+    }
+    let minecraft = approved.selection.minecraft_version.clone();
+    let forge_version = approved.selection.forge_version.clone();
     let base=default_data_dir().map_err(|e|e.to_string())?;
     let cache=base.join("cache").join("mojang");
     // From a protected, approved execution receipt: stage Mojang/Forge
@@ -659,7 +704,7 @@ fn finalize_forge_with_mod_evidence(
         return Err("Forge publication cancelled; private stage preserved".into())
     }
     let mut instance=GameInstance::new(
-        display_name,metadata.game_version.clone(),
+        display_name,minecraft,
         LoaderSpec{kind:LoaderKind::Forge,version:Some(forge_version)},profile_id
     ).map_err(|e|e.to_string())?;
     instance.state=InstanceState::Verifying;
@@ -671,20 +716,17 @@ fn finalize_forge_with_mod_evidence(
     // Never mutate an existing UUID's files, profile, or save directory.
     let mut store=db()?;
     store.create_instance(&instance).map_err(|e|e.to_string())?;
-    let _written=match mods {
-        ForgeModEvidence::Provider(resolved) =>
-            tl_pack::forge_publish::publish_forge_from_execution(
-                pack_stage,&target,source_archive,&metadata,resolved,approved,
-                |sha256| store.insert_forge_receipt_anchor(instance.id,sha256)
-                    .map_err(|e|format!("Cannot persist trusted Forge receipt anchor: {e}"))
-            ),
-        ForgeModEvidence::Local(local_mods) =>
-            tl_pack::forge_publish::publish_forge_from_local_execution(
-                pack_stage,&target,source_archive,&metadata,local_mods,approved,
-                |sha256| store.insert_forge_receipt_anchor(instance.id,sha256)
-                    .map_err(|e|format!("Cannot persist trusted local Forge receipt anchor: {e}"))
-            ),
-    }?;
+    let publication = publish(&target, approved, &mut |sha256| {
+        store.insert_forge_receipt_anchor(instance.id, sha256)
+            .map_err(|e| format!("Cannot persist trusted Forge receipt anchor: {e}"))
+    });
+    if let Err(error) = publication {
+        if discard_unpublished_intent && pack_stage.is_dir() {
+            store.delete_instance_record(instance.id)
+                .map_err(|cleanup| format!("{error}. Could not remove unpublished intent: {cleanup}"))?;
+        }
+        return Err(error);
+    }
     if cancelled.load(Ordering::Relaxed){
         return Err("cancelled after atomic publication; VERIFYING intent retained".into())
     }
@@ -698,6 +740,10 @@ fn finalize_forge_with_mod_evidence(
     }
     let mut versioned=store.get_instance_versioned(instance.id).map_err(|e|e.to_string())?
         .ok_or("published Forge instance disappeared from SQLite")?;
+    if versioned.value.state == InstanceState::Ready && versioned.value.loader == instance.loader
+        && versioned.value.minecraft_version == instance.minecraft_version {
+        return Ok(versioned.value);
+    }
     if versioned.value.state!=InstanceState::Verifying{
         return Err("Forge publish state changed concurrently".into())
     }
