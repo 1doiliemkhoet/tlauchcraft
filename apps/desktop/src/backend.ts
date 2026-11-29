@@ -66,11 +66,11 @@ export type StagedPackReceipt = {
 };
 export type InstalledPackMod = { project_id: number; file_id: number; relative_path: string; actual_sha256: string; bytes: number };
 export type ModSelection = { minecraft: string; forge: string };
-export type ModVersion = { id: string; version_number: string };
+export type ModVersion = { id: string; version_number: string; version_type: string };
 export type ModPlan = {
   id: string;
   plan: { selection: ModSelection; mods: {
-    project_id: string; version_id: string; version_number: string;
+    project_id: string; version_id: string; version_number: string; version_type: string;
     file: { filename: string; size: number };
   }[] };
 };

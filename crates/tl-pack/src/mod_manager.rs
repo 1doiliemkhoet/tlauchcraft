@@ -75,6 +75,7 @@ struct PlannedMod {
     project_id: String,
     version_id: String,
     version_number: String,
+    version_type: String,
     file: Download,
 }
 
@@ -166,6 +167,7 @@ pub fn versions(selection: &Selection, project: &str) -> Result<Vec<VersionChoic
         .map(|version| VersionChoice {
             id: version.id,
             version_number: version.version_number,
+            version_type: version.version_type,
         })
         .collect())
 }
@@ -174,6 +176,7 @@ pub fn versions(selection: &Selection, project: &str) -> Result<Vec<VersionChoic
 pub struct VersionChoice {
     id: String,
     version_number: String,
+    version_type: String,
 }
 
 fn check_project(client: &Client, id: &str) -> Result<(), String> {
@@ -356,6 +359,7 @@ impl<'a> Resolution<'a> {
             project_id: version.project_id,
             version_id: version.id,
             version_number: version.version_number,
+            version_type: version.version_type,
             file: file.clone(),
         });
         Ok(())

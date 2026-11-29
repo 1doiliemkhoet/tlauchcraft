@@ -68,7 +68,7 @@ export default function ModInstall({
         }}>
           <option value="">Chọn bản mod</option>
           {versions.map(version => <option key={version.id} value={version.id}>
-            {version.version_number} ({version.id})
+            {version.version_number} ({version.version_type}, {version.id})
           </option>)}
         </select></label>}
         <button disabled={!versionId} onClick={() => void run('Đang kiểm tra dependency…', async () => {
@@ -81,7 +81,7 @@ export default function ModInstall({
       {plan && <>
         <h4>Tệp sẽ cài cho Minecraft {plan.plan.selection.minecraft} · Forge {plan.plan.selection.forge}</h4>
         <ul>{plan.plan.mods.map(mod => <li key={mod.version_id}>
-          {mod.file.filename} · {mod.version_number} ({mod.version_id}) · {mod.file.size.toLocaleString()} byte
+          {mod.file.filename} · {mod.version_number} ({mod.version_type}, {mod.version_id}) · {mod.file.size.toLocaleString()} byte
         </li>)}</ul>
         <p>{plan.plan.mods.length - 1} dependency bắt buộc đã được chọn. Không phát hiện xung đột trong metadata Modrinth của kế hoạch.</p>
         <div className="form-row">
