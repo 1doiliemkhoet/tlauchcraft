@@ -32,7 +32,10 @@ fn facets(kind: &str, version: &str, loader: &str) -> Result<String, String> {
     {
         return Err("Enter an exact Minecraft version".into());
     }
-    if !matches!(loader, "vanilla" | "forge" | "fabric" | "neoforge" | "quilt") {
+    if !matches!(
+        loader,
+        "vanilla" | "forge" | "fabric" | "neoforge" | "quilt"
+    ) {
         return Err("Unsupported loader".into());
     }
     let mut filters = vec![
@@ -108,7 +111,11 @@ mod tests {
             serde_json::from_str(&facets("mod", "1.20.1", "forge").unwrap()).unwrap();
         assert_eq!(
             got,
-            serde_json::json!([["project_type:mod"], ["versions:1.20.1"], ["categories:forge"]])
+            serde_json::json!([
+                ["project_type:mod"],
+                ["versions:1.20.1"],
+                ["categories:forge"]
+            ])
         );
     }
 
