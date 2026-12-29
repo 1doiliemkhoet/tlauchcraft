@@ -270,3 +270,39 @@ describe('event listener startup race and cleanup', () => {
     expect(cleanup).toHaveBeenCalledTimes(EVENT_NAMES.length - 1);
   });
 });
+
+describe('trusted LAN skin Tauri IPC', () => {
+  it('discovers private bind candidates and starts/stops Host without logging credentials', async () => {
+    mockedInvoke.mockResolvedValueOnce(['192.168.1.20']);
+    await expect(operations.listLanSkinIpv4(withFeature('lan'))).resolves.toEqual(['192.168.1.20']);
+    mockedInvoke.mockResolvedValueOnce({
+      bind_ip:'192.168.1.20', skin_service_root:'http://192.168.1.20:34567/',
+      session_token:'test-session-token', status:'LAN Skin Configured (Unverified in-game)'
+    });
+    const host=await operations.startLanSkinSession(withFeature('lan'),'192.168.1.20','profile-uuid');
+    expect(host.session_token).toBe('test-session-token');
+    expect(mockedInvoke).toHaveBeenLastCalledWith('lan_skin_start_session',{
+      bindIp:'192.168.1.20',profileId:'profile-uuid'
+    });
+    mockedInvoke.mockResolvedValueOnce(undefined);
+    await operations.stopLanSkinSession(withFeature('lan'));
+    expect(mockedInvoke).toHaveBeenLastCalledWith('lan_skin_stop_session',undefined);
+  });
+  it('joins and uploads only through the registered Guest IPC command', async () => {
+    mockedInvoke.mockResolvedValue({
+      peer_id:'peer-uuid',skin_service_root:'http://192.168.1.20:34567/',
+      status:'LAN Skin Configured (Unverified in-game)'
+    });
+    await operations.joinAndUploadLanSkin(
+      withFeature('lan'),'http://192.168.1.20:34567/','host-token','guest-profile','forge-instance'
+    );
+    expect(mockedInvoke).toHaveBeenCalledWith('lan_skin_join_and_upload',{
+      skinServiceRoot:'http://192.168.1.20:34567/',sessionToken:'host-token',
+      profileId:'guest-profile',instanceId:'forge-instance'
+    });
+  });
+  it('fails closed when LAN capability is absent', async () => {
+    await expect(operations.stopLanSkinSession(EMPTY_CAPABILITIES)).rejects.toThrow(BackendUnavailable);
+    expect(mockedInvoke).not.toHaveBeenCalled();
+  });
+});

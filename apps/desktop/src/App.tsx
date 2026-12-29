@@ -1,8 +1,8 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Activity, Box, CircleHelp, Download, FolderArchive, Gamepad2, HardDrive, LayoutDashboard, Monitor, Palette, Play, Settings2, ShieldAlert, Terminal, Trash2, Users, Wifi, XCircle } from 'lucide-react';
-import { backendError, installFailure, terminalInstallEvent, canPlayInstance, canCancelInstall, validateJavaForm, backendStatusLine, backendStatusSignature, isInstallPending, downloadEventsForView, statusPollInterval } from './desktopState';
-import { EMPTY_CAPABILITIES, negotiate, operations, safeArchive, safePercent, subscribeProgress, type Capabilities, type Feature, type GameInstance, type OfflineProfile, type ProgressEvent, type PackMetadata, type CurseForgeResolveReport, type CurseForgeStageReport, type StagedPackReceipt, type InstalledPackMod, type JavaSettings, type MemoryInfo, type GameStatus, type LaunchPreflight, type SkinRecord, type SkinModel } from './backend';
+import { backendError, installFailure, terminalInstallEvent, canPlayInstance, canCancelInstall, validateJavaForm, backendStatusLine, backendStatusSignature, isInstallPending, downloadEventsForView, statusPollInterval, redactLanSkinSecrets, lanSkinHttpError } from './desktopState';
+import { EMPTY_CAPABILITIES, negotiate, operations, safeArchive, safePercent, subscribeProgress, type Capabilities, type Feature, type GameInstance, type OfflineProfile, type ProgressEvent, type PackMetadata, type CurseForgeResolveReport, type CurseForgeStageReport, type StagedPackReceipt, type InstalledPackMod, type JavaSettings, type MemoryInfo, type GameStatus, type LaunchPreflight, type SkinRecord, type SkinModel, type LanSkinHostSession, type LanSkinJoinReceipt } from './backend';
 
 
 const PACK_PROGRESS_LABELS: Record<string, string> = {
@@ -68,6 +68,15 @@ export default function App() {
   const [skinId, setSkinId] = useState('');
   const [skinPreview, setSkinPreview] = useState('');
   const [skinMessage, setSkinMessage] = useState('PreviewOnly — select a profile and skin.');
+  const [lanSkinMode, setLanSkinMode] = useState<'host' | 'guest'>('host');
+  const [lanSkinIpv4, setLanSkinIpv4] = useState<string[]>([]);
+  const [lanSkinBindIp, setLanSkinBindIp] = useState('');
+  const [lanHostSession, setLanHostSession] = useState<LanSkinHostSession | null>(null);
+  const [lanGuestRoot, setLanGuestRoot] = useState('');
+  const [lanGuestToken, setLanGuestToken] = useState('');
+  const [showLanToken, setShowLanToken] = useState(false);
+  const [lanJoinReceipt, setLanJoinReceipt] = useState<LanSkinJoinReceipt | null>(null);
+  const [lanSkinMessage, setLanSkinMessage] = useState('LAN skin sync is opt-in and currently inactive.');
   const [installedCurseForgeFolder, setInstalledCurseForgeFolder] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
   const [error, setError] = useState<string>();
@@ -87,9 +96,9 @@ export default function App() {
     setBusy(true); setActiveTask(label); setError(undefined);
     log(`${label}: started`);
     try { await fn(); log(`${label}: backend responded; verify status below (not a completed install)`); }
-    catch (e) { const message = backendError(e); setError(message); log(`${label} failed: ${message}`); }
+    catch (e) { const raw = backendError(e); const status = raw.match(/HTTP\\s+(\\d{3})/i); const detailed = status && /LAN Skin|skin service|skin upload/i.test(raw) ? `${lanSkinHttpError(Number(status[1]))}: ${raw}` : raw; const message = redactLanSkinSecrets(detailed, [lanGuestToken, lanHostSession?.session_token]); setError(message); log(`${label} failed: ${message}`); }
     finally { setBusy(false); setActiveTask(null); }
-  }, [log]);
+  }, [log, lanGuestToken, lanHostSession?.session_token]);
   const refresh = useCallback(async (c: Capabilities) => {
     const tasks = [
       c.features.profiles ? operations.listProfiles(c).then(setProfiles) : Promise.resolve(),
@@ -104,6 +113,12 @@ export default function App() {
   useEffect(() => {
     if (page==='skins' && caps.features.skins) {
       void operations.listSkins(caps).then(setSkins).catch(e=>setError(backendError(e)));
+    }
+    if (page==='skins' && caps.features.lan) {
+      void operations.listLanSkinIpv4(caps).then(ips => {
+        setLanSkinIpv4(ips);
+        setLanSkinBindIp(current => current || ips[0] || '');
+      }).catch(e => setLanSkinMessage('Private LAN IPv4 discovery failed: ' + backendError(e)));
     }
   }, [page,caps]);
   useEffect(() => {
@@ -592,6 +607,72 @@ export default function App() {
             <div role="status" className="item">{skinMessage}</div>
             <p>Provider: {playReady?.skin_provider_status ?? 'PreviewOnly / select a verified instance'}</p>
             <p>Local rendering: NOT_VERIFIED · LAN peer visibility: NOT_VERIFIED.</p>
+            <section className="panel" aria-label="Trusted LAN Skin Sync">
+              <h3>Trusted LAN Skin Sync (Opt-in)</h3>
+              <Notice><strong>D-001 · Trusted network only.</strong> Session Token grants access to a temporary LAN skin service. Share it only with people and devices on a private network you trust. Never forward ports or expose this service to the public Internet.</Notice>
+              <div className="form-row">
+                <button className={lanSkinMode==='host'?'primary':''} onClick={()=>setLanSkinMode('host')}>Host</button>
+                <button className={lanSkinMode==='guest'?'primary':''} onClick={()=>setLanSkinMode('guest')}>Guest</button>
+              </div>
+              {lanSkinMode==='host' ? <>
+                <p className="muted">Start a temporary skin service bound to one private IPv4 address. The currently selected profile skin is registered when available.</p>
+                <div className="form-row">
+                  <select aria-label="Private LAN IPv4" value={lanSkinBindIp} onChange={e=>setLanSkinBindIp(e.target.value)}>
+                    <option value="">Choose private LAN IPv4</option>
+                    {lanSkinIpv4.map(ip=><option key={ip} value={ip}>{ip}</option>)}
+                  </select>
+                  <button disabled={busy || !caps.features.lan || !selectedProfile || !lanSkinBindIp || Boolean(lanHostSession)}
+                    onClick={()=>void run('Start trusted LAN skin session',async()=>{
+                      const result=await operations.startLanSkinSession(caps,lanSkinBindIp,selectedProfile);
+                      setLanHostSession(result);
+                      setLanSkinMessage(result.status);
+                    })}>Start Host</button>
+                  <button disabled={busy || !lanHostSession}
+                    onClick={()=>void run('Stop trusted LAN skin session',async()=>{
+                      await operations.stopLanSkinSession(caps);
+                      setLanHostSession(null);
+                      setLanJoinReceipt(null);
+                      setLanSkinMessage('LAN Skin stopped; managed CustomSkinLoader LAN entry cleared.');
+                    })}>Stop Host</button>
+                </div>
+                {lanHostSession && <div className="panel">
+                  <div className="item"><strong>LAN Skin URL</strong><span className="mono">{lanHostSession.skin_service_root}</span></div>
+                  <label>Session Token
+                    <input aria-label="Host Session Token" type={showLanToken?'text':'password'} readOnly value={lanHostSession.session_token}/>
+                  </label>
+                  <div className="form-row">
+                    <button onClick={()=>setShowLanToken(value=>!value)}>{showLanToken?'Hide Token':'Show Token'}</button>
+                    <button onClick={()=>void navigator.clipboard.writeText(lanHostSession.session_token).then(()=>setLanSkinMessage('Session Token copied. Share only on your trusted LAN.')).catch(()=>setLanSkinMessage('Clipboard access denied; reveal and copy the token manually.'))}>Copy Token</button>
+                  </div>
+                  <p className="muted">Host bind: {lanHostSession.bind_ip}. Token is shown masked by default and is not written to launcher logs or JVM arguments.</p>
+                </div>}
+              </> : <>
+                <p className="muted">Join the Host's private LAN service, register this offline identity, then upload the currently selected skin PNG.</p>
+                <label>LAN Skin URL
+                  <input aria-label="Guest LAN Skin URL" value={lanGuestRoot} onChange={e=>setLanGuestRoot(e.target.value)} placeholder="http://192.168.x.x:port/"/>
+                </label>
+                <label>Session Token
+                  <input aria-label="Guest Session Token" type="password" value={lanGuestToken} onChange={e=>setLanGuestToken(e.target.value)} placeholder="Paste token received from Host"/>
+                </label>
+                <div className="form-row">
+                  <select aria-label="Guest Forge instance" value={selectedInstance} onChange={e=>setSelectedInstance(e.target.value)}>
+                    <option value="">Choose Forge 1.20.1 / 1.16.5 instance</option>
+                    {instances.filter(i=>i.profile_id===selectedProfile && i.loader.kind==='forge' && ['1.20.1','1.16.5'].includes(i.minecraft_version)).map(i=><option key={i.id} value={i.id}>{i.display_name} · Forge {i.minecraft_version}</option>)}
+                  </select>
+                  <button disabled={busy || !caps.features.lan || !selectedProfile || !selectedInstance || !lanGuestRoot.trim() || !lanGuestToken.trim()}
+                    onClick={()=>void run('Join LAN and upload skin',async()=>{
+                      const result=await operations.joinAndUploadLanSkin(caps,lanGuestRoot.trim(),lanGuestToken,selectedProfile,selectedInstance);
+                      setLanJoinReceipt(result);
+                      setLanSkinMessage(result.status);
+                      setLanGuestToken('');
+                    })}>Join &amp; Sync Skin</button>
+                </div>
+                {lanJoinReceipt && <div className="item"><strong>{lanJoinReceipt.status}</strong><span>Peer ID {lanJoinReceipt.peer_id}</span><span className="mono">{lanJoinReceipt.skin_service_root}</span></div>}
+                <p className="muted">HTTP 400: invalid request/PNG · 401: token rejected · 403: peer or network denied · 409: username conflict · 413: quota/size limit. Other errors are shown with their HTTP code when supplied by the service.</p>
+              </>}
+              <div role="status" className="item">{lanSkinMessage}</div>
+              {(lanHostSession || lanJoinReceipt) && <Notice>LAN Skin Configured (Unverified in-game). This confirms configuration/upload only; it does not verify CustomSkinLoader rendering or peer visibility in Minecraft.</Notice>}
+            </section>
           </>}
         </div>}
         {page === 'lan' && <div className="panel"><h3>Trusted LAN multiplayer</h3><p className="muted">Host / Join will require modpack and loader compatibility checks, stable offline identity and trusted LAN binding.</p><Notice>Never expose an offline-mode dedicated server to the public Internet. Verify world and inventory persistence on two physical machines.</Notice><div className="form-row"><button disabled={!caps.features.lan || busy} onClick={() => void run('LAN status', async () => { const value = await operations.lanStatus(caps); log(JSON.stringify(value)); })}>Check LAN status</button><button disabled>Host server · awaiting contract</button><button disabled>Join server · awaiting contract</button></div>{!caps.features.lan && <Unavailable feature="lan"/>}</div>}
