@@ -1423,10 +1423,7 @@ mod tests {
         let contents = [
             ("generated/client-slim.jar", b"slim fixture".as_slice()),
             ("generated/client-extra.jar", b"extra fixture".as_slice()),
-            (
-                "generated/forge-client.jar",
-                b"patched fixture".as_slice(),
-            ),
+            ("generated/forge-client.jar", b"patched fixture".as_slice()),
         ];
         let pins: Vec<(&str, String)> = contents
             .iter()
@@ -1537,9 +1534,12 @@ mod tests {
         );
         key = cache_test_key("47.4.10");
         key.java_major = 21;
-        assert!(VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
-            &request, &root, &key
-        ).is_err());
+        assert!(
+            VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
+                &request, &root, &key
+            )
+            .is_err()
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
