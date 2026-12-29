@@ -255,7 +255,9 @@ pub fn server_send_command(state: State<'_, ServerOpsState>, server_id: String, 
     validate_server_id(&server_id).map_err(|e| format!("INVALID_SERVER_ID: {e}"))?;
     validate_console_input(&command)?;
     let manager = manager_for(&state, &server_id)?;
-    manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?.send_command(&command).map_err(|e| format!("SERVER_COMMAND: {e}"))
+    let result = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?
+        .send_command(&command).map_err(|e| format!("SERVER_COMMAND: {e}"));
+    result
 }
 #[tauri::command]
 pub fn server_reset_crash(state: State<'_, ServerOpsState>, server_id: String) -> Result<(), String> {
