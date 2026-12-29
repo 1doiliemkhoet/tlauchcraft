@@ -765,7 +765,7 @@ mod lan_upload_request_tests {
 
         let boundary = wire
             .windows(4)
-            .position(|window| window == b"\\r\\n\\r\\n")
+            .position(|window| window == b"\r\n\r\n")
             .expect("HTTP header terminator");
         let header = std::str::from_utf8(&wire[..boundary]).unwrap();
         assert!(header.starts_with("POST /api/v1/skins HTTP/1.1"));
