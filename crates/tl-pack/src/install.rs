@@ -756,7 +756,7 @@ mod tests {
         let mut out = tempfile::tempfile().unwrap();
         let cancel = AtomicBool::new(false);
         let hash = format!("{:x}", Sha1::digest(sample));
-        let (sha256, count, hash_time_us) = copy_verify(
+        let (sha256, count, _hash_time_us) = copy_verify(
             Cursor::new(sample),
             &mut out,
             sample.len() as u64,
@@ -766,7 +766,6 @@ mod tests {
         .unwrap();
         assert_eq!(count, sample.len() as u64);
         assert_eq!(sha256.len(), 64);
-        assert!(hash_time_us <= u128::MAX);
     }
     #[test]
     fn rejects_corruption_and_truncation() {
