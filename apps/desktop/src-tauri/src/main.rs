@@ -751,10 +751,11 @@ fn pack_cancel(operation_id: String) -> Result<(), String> {
 }
 
 fn main() {
+    let server_state = server_ops::ServerOpsState::default();
     tauri::Builder::default()
         .manage(Arc::new(game_ops::GameState::default()))
         .manage(Arc::new(skin_ops::LanSkinState::default()))
-        .manage(server_ops::ServerOpsState::default())
+        .manage(server_state.clone())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             desktop_capabilities,
@@ -808,10 +809,9 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("failed to build tlauchcraft desktop")
-        .run(|_app_handle, event| {
+        .run(move |_app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                // Gracefully stop every supervised dedicated server before app teardown.
-                // The process manager owns the child process and world-safe shutdown.
+                server_state.shutdown();
             }
         });
 }
