@@ -399,7 +399,7 @@ fn safe_cache_relative(path: &str) -> Result<(), LoaderError> {
     if path.is_empty()
         || path.len() > 4096
         || path.starts_with('/')
-        || path.contains('\\\\')
+        || path.contains('\\')
         || path.chars().any(char::is_control)
         || path.split('/').any(|part| {
             part.is_empty()
