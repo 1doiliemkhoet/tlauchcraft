@@ -15,6 +15,7 @@ const MAX_LOG_LINES: usize = 2_000;
 pub struct ServerOpsState {
     managers: Arc<Mutex<HashMap<String, Arc<Mutex<DedicatedServerManager>>>>>,
     logs: Arc<Mutex<HashMap<String, VecDeque<ServerLog>>>>,
+    statuses: Arc<Mutex<HashMap<String, ProcessState>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -118,6 +119,7 @@ fn collect_events(app: AppHandle, state: ServerOpsState, server_id: String, mana
             if let Some(event) = event {
                 match event {
                     ServerEvent::StateChanged { from, to } => {
+                        if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), to); }
                         let _ = app.emit("server:state-changed", ServerStateEvent { server_id: server_id.clone(), from, to });
                     }
                     ServerEvent::Output { stream, line } => {
@@ -132,13 +134,15 @@ fn collect_events(app: AppHandle, state: ServerOpsState, server_id: String, mana
                         }
                         let _ = app.emit("server:log", ServerLogEvent { server_id: server_id.clone(), stream, line });
                     }
-                    ServerEvent::Ready => { let _ = app.emit("server:startup-ready", server_id.clone()); }
-                    ServerEvent::Crashed { exit_code } => { let _ = app.emit("server:crashed", serde_json::json!({"server_id":server_id,"exit_code":exit_code})); }
-                    ServerEvent::OutOfMemory { line } => { let _ = app.emit("server:oom", serde_json::json!({"server_id":server_id,"line":line})); }
+                    ServerEvent::Ready => { if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::Running); } let _ = app.emit("server:startup-ready", server_id.clone()); }
+                    ServerEvent::Crashed { exit_code } => { if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::Crashed); } let _ = app.emit("server:crashed", serde_json::json!({"server_id":server_id,"exit_code":exit_code})); }
+                    ServerEvent::OutOfMemory { line } => { if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::OomDetected); } let _ = app.emit("server:oom", serde_json::json!({"server_id":server_id,"line":line})); }
                     ServerEvent::Stopped { forced, exit_code } => {
+                        if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::Stopped); }
                         let _ = app.emit("server:state-changed", serde_json::json!({"server_id":server_id,"state":"Stopped","forced":forced,"exit_code":exit_code}));
                     }
                     ServerEvent::ForceKilled { exit_code } => {
+                        if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::Stopped); }
                         let _ = app.emit("server:state-changed", serde_json::json!({"server_id":server_id,"state":"Stopped","forced":true,"exit_code":exit_code}));
                     }
                 }
@@ -187,6 +191,9 @@ pub fn server_get_details(app: AppHandle, server_id: String) -> Result<ServerDet
 #[tauri::command]
 pub fn server_get_status(state: State<'_, ServerOpsState>, server_id: String) -> Result<ServerStatus, String> {
     validate_server_id(&server_id).map_err(|e| format!("INVALID_SERVER_ID: {e}"))?;
+    if let Some(value) = state.statuses.lock().map_err(|_| "SERVER_STATUS_LOCK: poisoned".to_string())?.get(&server_id).copied() {
+        return Ok(ServerStatus { server_id, state: value });
+    }
     let manager = manager_for(&state, &server_id)?;
     let process_state = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?.state();
     Ok(ServerStatus { server_id, state: process_state })
