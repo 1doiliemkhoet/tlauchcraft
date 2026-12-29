@@ -238,7 +238,7 @@ impl VerifiedProcessorExecution {
     /// exact same guarded processor path and return sealed execution evidence.
     #[cfg(windows)]
     #[allow(clippy::too_many_arguments)]
-    pub fn run_official_windows_1165_with_cache(
+    pub fn run_official_windows_with_cache(
         selection: &PackForgeSelection,
         official_installer: &Path,
         profile_json: &str,
