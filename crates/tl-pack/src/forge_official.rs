@@ -845,6 +845,113 @@ mod tests {
         }
     }
     #[test]
+    fn processor_cache_population_is_verified_and_atomic() {
+        use sha1::{Digest, Sha1};
+        use tl_loader::runtime::{ApprovedProcessor, ExpectedOutput, ProcessorRunRequest, VerifiedProcessorJar};
+        let temp = tempfile::tempdir().unwrap();
+        let stage = temp.path().join("fresh-stage");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir(stage.join("generated")).unwrap();
+        let payload = b"verified forge output fixture";
+        let source = stage.join("generated/forge-client.jar");
+        fs::write(&source, payload).unwrap();
+        let expected = format!("{:x}", Sha1::digest(payload));
+        let request = ProcessorRunRequest {
+            minecraft_version: "1.20.1".into(),
+            java: temp.path().join("java.exe"),
+            stage_root: stage,
+            processors: vec![ApprovedProcessor {
+                executable: VerifiedProcessorJar {
+                    coordinate: "fixture:processor:1".into(),
+                    path: temp.path().join("processor.jar"),
+                    sha1: "0".repeat(40),
+                    source: "https://maven.minecraftforge.net/".into(),
+                },
+                classpath: vec![],
+                main_class: "fixture.Main".into(),
+                arguments: vec![],
+                outputs: vec![ExpectedOutput {
+                    relative_path: "generated/forge-client.jar".into(),
+                    sha1: expected,
+                }],
+                intermediate_outputs: vec![],
+            }],
+            timeout_seconds: 60,
+        };
+        let cache = temp.path().join("cache").join("key");
+        let (bytes, files) = populate_processor_cache(
+            &request,
+            &cache,
+            "cache-test-0001",
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(bytes, payload.len() as u64);
+        assert_eq!(files, 1);
+        assert_eq!(fs::read(cache.join("generated/forge-client.jar")).unwrap(), payload);
+        assert!(!temp.path().join("cache/.key-stage-cache-test-0001").exists());
+    }
+
+    #[test]
+    fn processor_cache_population_rejects_corrupt_source_without_publishing() {
+        use tl_loader::runtime::{ApprovedProcessor, ExpectedOutput, ProcessorRunRequest, VerifiedProcessorJar};
+        let temp = tempfile::tempdir().unwrap();
+        let stage = temp.path().join("fresh-stage");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir(stage.join("generated")).unwrap();
+        fs::write(stage.join("generated/forge-client.jar"), b"one byte changed").unwrap();
+        let request = ProcessorRunRequest {
+            minecraft_version: "1.20.1".into(),
+            java: temp.path().join("java.exe"),
+            stage_root: stage,
+            processors: vec![ApprovedProcessor {
+                executable: VerifiedProcessorJar {
+                    coordinate: "fixture:processor:1".into(),
+                    path: temp.path().join("processor.jar"),
+                    sha1: "0".repeat(40),
+                    source: "https://maven.minecraftforge.net/".into(),
+                },
+                classpath: vec![],
+                main_class: "fixture.Main".into(),
+                arguments: vec![],
+                outputs: vec![ExpectedOutput {
+                    relative_path: "generated/forge-client.jar".into(),
+                    sha1: "0".repeat(40),
+                }],
+                intermediate_outputs: vec![],
+            }],
+            timeout_seconds: 60,
+        };
+        let cache = temp.path().join("cache").join("key");
+        assert!(populate_processor_cache(
+            &request,
+            &cache,
+            "cache-test-0002",
+            &AtomicBool::new(false),
+        ).is_err());
+        assert!(!cache.exists());
+    }
+
+    #[test]
+    fn processor_cache_lock_wait_observes_cancellation() {
+        use std::sync::{Arc, atomic::AtomicBool};
+        let temp = tempfile::tempdir().unwrap();
+        let lock_path = temp.path().join("processor.lock");
+        let held = acquire_processor_cache_lock(&lock_path, &AtomicBool::new(false)).unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        let worker_path = lock_path.clone();
+        let worker = std::thread::spawn(move || {
+            acquire_processor_cache_lock(&worker_path, &worker_cancelled).is_err()
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        cancelled.store(true, Ordering::SeqCst);
+        assert!(worker.join().unwrap(), "second writer must wait and honor cancellation");
+        drop(held);
+        assert!(!lock_path.exists());
+    }
+
+    #[test]
     fn no_host_execution_without_consent_and_release_adapter() {
         let dir = tempfile::tempdir().unwrap();
         let no_consent = prepare_official_windows_1165(
