@@ -883,10 +883,9 @@ mod tests {
                 protected.display()
             );
         }
-        assert!(reject_protected_storage_path(Path::new(
-            r"C:/Users/tester/.tl-cache/maven"
-        ))
-        .is_ok());
+        assert!(
+            reject_protected_storage_path(Path::new(r"C:/Users/tester/.tl-cache/maven")).is_ok()
+        );
     }
 
     #[cfg(windows)]
