@@ -350,7 +350,10 @@ mod tests {
         let receipt = audit_curseforge_staging(&stage, &pack, &resolved).unwrap();
         assert!(!receipt.complete_mod_inventory);
         assert!(!receipt.blocked_required.is_empty());
-        assert!(receipt.failures.iter().any(|failure| failure.contains("unknown")));
+        assert!(receipt
+            .failures
+            .iter()
+            .any(|failure| failure.contains("unknown")));
         assert!(!receipt.instance_ready);
         assert!(!receipt.forge_runtime_verified);
     }
