@@ -676,13 +676,16 @@ fn copy_verified_local_mod(
         return Err("source file type/size changed since preview".into());
     }
 
+    // Create the destination before entering the cleanup scope. If create_new
+    // fails, the path belongs to somebody else and must never be removed here.
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|e| format!("local mod destination is already occupied: {e}"))?;
+
     let result = (|| -> Result<(), String> {
         let mut input = File::open(source).map_err(|e| e.to_string())?;
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(target)
-            .map_err(|e| format!("local mod destination is already occupied: {e}"))?;
         let mut sha1 = Sha1::new();
         let mut sha256 = Sha256::new();
         let mut copied = 0u64;
@@ -705,8 +708,6 @@ fn copy_verified_local_mod(
         }
         output.flush().map_err(|e| e.to_string())?;
         output.sync_all().map_err(|e| e.to_string())?;
-        drop(output);
-
         let copied_hashes = (
             copied,
             format!("{:x}", sha1.finalize()),
@@ -722,15 +723,24 @@ fn copy_verified_local_mod(
         if !source_after.file_type().is_file() || source_after.len() != copied {
             return Err("source changed type/size during copy".into());
         }
-        if observed_hashes(target)? != copied_hashes {
+        Ok(())
+    })();
+    drop(output);
+
+    let result = result.and_then(|()| {
+        if observed_hashes(target)? != expected_to_owned(expected) {
             return Err("destination digest differs from copied source".into());
         }
         Ok(())
-    })();
+    });
     if result.is_err() {
         let _ = fs::remove_file(target);
     }
     result
+}
+
+fn expected_to_owned(expected: (u64, &str, &str)) -> (u64, String, String) {
+    (expected.0, expected.1.to_ascii_lowercase(), expected.2.to_ascii_lowercase())
 }
 
 /// Fail-closed selection validation. May be used for UI preflight before any
