@@ -22,7 +22,6 @@ pub struct PlayerIdentityRename {
     pub moved_files: Vec<PathBuf>,
 }
 
-
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct OfflinePlayer {
     pub uuid: String,
@@ -33,19 +32,28 @@ fn valid_uuid(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 36
         && [8, 13, 18, 23].iter().all(|index| bytes[*index] == b'-')
-        && bytes.iter().enumerate().all(|(index, byte)| {
-            [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit()
-        })
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
 }
 
 fn collect_player_names(value: &serde_json::Value, names: &mut HashMap<String, String>) {
     match value {
         serde_json::Value::Array(items) => {
-            for item in items { collect_player_names(item, names); }
+            for item in items {
+                collect_player_names(item, names);
+            }
         }
         serde_json::Value::Object(object) => {
-            let uuid = object.get("uuid").or_else(|| object.get("id")).and_then(|v| v.as_str());
-            let username = object.get("name").or_else(|| object.get("username")).and_then(|v| v.as_str());
+            let uuid = object
+                .get("uuid")
+                .or_else(|| object.get("id"))
+                .and_then(|v| v.as_str());
+            let username = object
+                .get("name")
+                .or_else(|| object.get("username"))
+                .and_then(|v| v.as_str());
             if let (Some(uuid), Some(username)) = (uuid, username) {
                 let normalized = uuid.replace('-', "").to_ascii_lowercase();
                 if valid_uuid(uuid) && !username.trim().is_empty() {
@@ -55,7 +63,10 @@ fn collect_player_names(value: &serde_json::Value, names: &mut HashMap<String, S
             for (key, child) in object {
                 if valid_uuid(key) {
                     if let Some(username) = child.as_str() {
-                        names.insert(key.replace('-', "").to_ascii_lowercase(), username.to_owned());
+                        names.insert(
+                            key.replace('-', "").to_ascii_lowercase(),
+                            username.to_owned(),
+                        );
                     }
                 }
                 collect_player_names(child, names);
@@ -97,10 +108,18 @@ pub fn list_players(paths: &DedicatedServerPaths) -> Result<Vec<OfflinePlayer>> 
     let metadata_dir = paths.metadata.clone();
     let metadata_is_safe = !super::safe_fs::path_is_link_or_reparse(&metadata_dir)?
         && metadata_dir.is_dir()
-        && fs::canonicalize(&metadata_dir).map(|path| path.starts_with(&root)).unwrap_or(false);
-    let metadata_file = if metadata_is_safe { Some(metadata_dir.join("players.json")) } else { None };
+        && fs::canonicalize(&metadata_dir)
+            .map(|path| path.starts_with(&root))
+            .unwrap_or(false);
+    let metadata_file = if metadata_is_safe {
+        Some(metadata_dir.join("players.json"))
+    } else {
+        None
+    };
     let mut metadata_files = vec![root.join("usercache.json")];
-    if let Some(file) = metadata_file { metadata_files.push(file); }
+    if let Some(file) = metadata_file {
+        metadata_files.push(file);
+    }
     for file in metadata_files {
         if super::safe_fs::path_is_link_or_reparse(&file)? {
             continue;
@@ -128,7 +147,10 @@ pub fn list_players(paths: &DedicatedServerPaths) -> Result<Vec<OfflinePlayer>> 
             _ => continue,
         };
         let key = uuid.replace('-', "");
-        players.push(OfflinePlayer { username: names.get(&key).cloned(), uuid });
+        players.push(OfflinePlayer {
+            username: names.get(&key).cloned(),
+            uuid,
+        });
     }
     players.sort_by(|left, right| left.uuid.cmp(&right.uuid));
     Ok(players)
@@ -350,28 +372,52 @@ mod tests {
     #[test]
     fn lists_players_with_players_json_and_usercache() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = crate::dedicated::instance::create_instance(tmp.path(), "players", "Players").unwrap();
+        let paths =
+            crate::dedicated::instance::create_instance(tmp.path(), "players", "Players").unwrap();
         let uuid = "123e4567-e89b-12d3-a456-426614174000";
         fs::create_dir_all(paths.world.join("playerdata")).unwrap();
-        fs::write(paths.world.join("playerdata").join(format!("{uuid}.dat")), b"nbt").unwrap();
-        fs::write(paths.metadata.join("players.json"), format!(r#"[{{"uuid":"{uuid}","name":"MetadataName"}}]"#)).unwrap();
-        assert_eq!(list_players(&paths).unwrap()[0].username.as_deref(), Some("MetadataName"));
+        fs::write(
+            paths.world.join("playerdata").join(format!("{uuid}.dat")),
+            b"nbt",
+        )
+        .unwrap();
+        fs::write(
+            paths.metadata.join("players.json"),
+            format!(r#"[{{"uuid":"{uuid}","name":"MetadataName"}}]"#),
+        )
+        .unwrap();
+        assert_eq!(
+            list_players(&paths).unwrap()[0].username.as_deref(),
+            Some("MetadataName")
+        );
         fs::remove_file(paths.metadata.join("players.json")).unwrap();
-        fs::write(paths.root.join("usercache.json"), format!(r#"[{{"uuid":"{uuid}","name":"CacheName"}}]"#)).unwrap();
-        assert_eq!(list_players(&paths).unwrap()[0].username.as_deref(), Some("CacheName"));
+        fs::write(
+            paths.root.join("usercache.json"),
+            format!(r#"[{{"uuid":"{uuid}","name":"CacheName"}}]"#),
+        )
+        .unwrap();
+        assert_eq!(
+            list_players(&paths).unwrap()[0].username.as_deref(),
+            Some("CacheName")
+        );
     }
 
     #[test]
     fn lists_players_without_metadata_and_ignores_invalid_filenames() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = crate::dedicated::instance::create_instance(tmp.path(), "players_none", "Players").unwrap();
+        let paths =
+            crate::dedicated::instance::create_instance(tmp.path(), "players_none", "Players")
+                .unwrap();
         fs::create_dir_all(paths.world.join("playerdata")).unwrap();
         let uuid = "123e4567-e89b-12d3-a456-426614174000";
-        fs::write(paths.world.join("playerdata").join(format!("{uuid}.dat")), b"nbt").unwrap();
+        fs::write(
+            paths.world.join("playerdata").join(format!("{uuid}.dat")),
+            b"nbt",
+        )
+        .unwrap();
         fs::write(paths.world.join("playerdata/not-a-uuid.dat"), b"bad").unwrap();
         let players = list_players(&paths).unwrap();
         assert_eq!(players.len(), 1);
         assert_eq!(players[0].username, None);
     }
-
 }
