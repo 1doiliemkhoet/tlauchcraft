@@ -531,10 +531,32 @@ fn record_publish_metrics(
     result: &Result<ForgeInstallRecord, String>,
 ) {
     let (bytes, files) = result.as_ref().map_or((0, 0), |record| {
-        let bytes = record.installed_mods.iter().map(|item| item.bytes).sum::<u64>()
-            .saturating_add(record.installed_libraries.iter().map(|item| item.size_bytes).sum::<u64>())
-            .saturating_add(record.verified_overrides.iter().map(|item| item.bytes).sum::<u64>())
-            .saturating_add(record.native_dlls.iter().map(|item| item.bytes).sum::<u64>());
+        let bytes = record
+            .installed_mods
+            .iter()
+            .map(|item| item.bytes)
+            .sum::<u64>()
+            .saturating_add(
+                record
+                    .installed_libraries
+                    .iter()
+                    .map(|item| item.size_bytes)
+                    .sum::<u64>(),
+            )
+            .saturating_add(
+                record
+                    .verified_overrides
+                    .iter()
+                    .map(|item| item.bytes)
+                    .sum::<u64>(),
+            )
+            .saturating_add(
+                record
+                    .native_dlls
+                    .iter()
+                    .map(|item| item.bytes)
+                    .sum::<u64>(),
+            );
         let files = (record.installed_mods.len()
             + record.installed_libraries.len()
             + record.verified_overrides.len()
@@ -564,7 +586,13 @@ pub fn publish_forge_from_execution_with_metrics(
 ) -> Result<ForgeInstallRecord, String> {
     let started = std::time::Instant::now();
     let result = publish_forge_from_execution(
-        stage, destination, source_archive, pack, resolved, evidence, anchor_verified_receipt,
+        stage,
+        destination,
+        source_archive,
+        pack,
+        resolved,
+        evidence,
+        anchor_verified_receipt,
     );
     record_publish_metrics(metrics, started, &result);
     result
@@ -585,7 +613,13 @@ pub fn publish_forge_from_local_execution_with_metrics(
 ) -> Result<ForgeInstallRecord, String> {
     let started = std::time::Instant::now();
     let result = publish_forge_from_local_execution(
-        stage, destination, source_archive, pack, local_mods, evidence, anchor_verified_receipt,
+        stage,
+        destination,
+        source_archive,
+        pack,
+        local_mods,
+        evidence,
+        anchor_verified_receipt,
     );
     record_publish_metrics(metrics, started, &result);
     result
