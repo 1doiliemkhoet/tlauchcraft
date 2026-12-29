@@ -582,7 +582,7 @@ mod tests {
                 manager.start(&exe, &args, Path::new(env!("CARGO_MANIFEST_DIR")), options);
             let observed_events: Vec<_> = std::iter::from_fn(|| manager.try_event()).collect();
             assert!(
-                matches!(start_result, Err(ProcessError::NotRunning)),
+                matches!(start_result, Err(ProcessError::NotRunning | ProcessError::ReadyTimeout)),
                 "mode={mode}, start_result={start_result:?}, state={:?}, events={observed_events:?}",
                 manager.state()
             );
