@@ -740,7 +740,6 @@ pub fn configure_forge_local(game_dir: &Path, model: &Model) -> crate::Result<()
     configure_forge(game_dir, model, None)
 }
 
-
 #[cfg(test)]
 mod lan_upload_request_tests {
     use super::*;
