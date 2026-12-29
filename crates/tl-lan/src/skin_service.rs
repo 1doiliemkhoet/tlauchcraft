@@ -31,9 +31,6 @@ pub enum SkinModel {
     Slim,
 }
 impl SkinModel {
-    fn as_str(self) -> &'static str {
-        match self { Self::Classic => "classic", Self::Slim => "slim" }
-    }
     fn texture_key(self) -> &'static str {
         match self { Self::Classic => "default", Self::Slim => "slim" }
     }
@@ -82,6 +79,7 @@ struct Shared {
     bind_ip: Ipv4Addr,
     root: String,
     host_username: String,
+    allow_loopback: bool,
     registry: Mutex<Registry>,
     storage_dir: PathBuf,
 }
@@ -99,20 +97,19 @@ impl SkinSession {
     }
 
     pub fn stop_session(&self) {
-        if !self.stop.swap(true, Ordering::SeqCst) {
-            if let Ok(mut registry) = self.shared.registry.lock() {
-                registry.peers.clear();
-                registry.usernames.clear();
-                registry.skins.clear();
-                registry.textures.clear();
-                registry.disk_bytes = 0;
-                registry.ram_bytes = 0;
-            }
-            let _ = fs::remove_dir_all(&self.shared.storage_dir);
-        }
+        self.stop.store(true, Ordering::SeqCst);
         if let Ok(mut worker) = self.worker.lock() {
             if let Some(handle) = worker.take() { let _ = handle.join(); }
         }
+        if let Ok(mut registry) = self.shared.registry.lock() {
+            registry.peers.clear();
+            registry.usernames.clear();
+            registry.skins.clear();
+            registry.textures.clear();
+            registry.disk_bytes = 0;
+            registry.ram_bytes = 0;
+        }
+        let _ = fs::remove_dir_all(&self.shared.storage_dir);
     }
 }
 impl Drop for SkinSession {
@@ -156,6 +153,7 @@ fn start_session_inner(config: SessionConfig, allow_loopback: bool) -> SkinResul
         bind_ip: config.bind_ip,
         root: root.clone(),
         host_username: config.host_username.clone(),
+        allow_loopback,
         registry: Mutex::new(Registry {
             peers: HashMap::new(),
             usernames: HashMap::new(),
@@ -207,7 +205,6 @@ fn validate_username(username: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn is_private_remote(ip: Ipv4Addr) -> bool { ip.is_private() || ip.is_loopback() }
 
 struct Response { status: u16, content_type: &'static str, body: Vec<u8>, no_cache: bool }
 impl Response {
@@ -231,9 +228,10 @@ fn write_response(stream: &mut TcpStream, response: Response) -> std::io::Result
     stream.flush()
 }
 fn handle_connection(shared: &Arc<Shared>, remote: SocketAddr, stream: &mut TcpStream) -> Response {
+    if shared.stop.load(Ordering::SeqCst) { return Response::empty(503); }
     if shared.registry.lock().is_err() { return Response::empty(503); }
     let remote_ip = match remote.ip() {
-        IpAddr::V4(ip) if is_private_remote(ip) => ip,
+        IpAddr::V4(ip) if ip.is_private() || (shared.allow_loopback && ip.is_loopback()) => ip,
         _ => return Response::empty(403),
     };
     let mut header_bytes = Vec::with_capacity(2048);
@@ -270,9 +268,6 @@ fn handle_connection(shared: &Arc<Shared>, remote: SocketAddr, stream: &mut TcpS
     if content_length > body_limit { return Response::empty(413); }
     let mut body = vec![0; content_length];
     if stream.read_exact(&mut body).is_err() { return Response::empty(400); }
-    if shared.registry.lock().map(|r| r.peers.is_empty() && r.skins.is_empty()).unwrap_or(true)
-        && shared.token.is_empty() { return Response::empty(503); }
-
     match (method, path) {
         ("POST", "/api/v1/session/join") => {
             if headers.get("x-session-token").map(String::as_str) != Some(shared.token.as_str()) {
@@ -370,9 +365,9 @@ fn register_skin(shared: &Arc<Shared>, peer_id: &str, username: &str, remote_ip:
     let old = registry.skins.get(username).map(|v| v.sha256.clone());
     let already_present = registry.textures.contains_key(&hash);
     let new_disk = if already_present { 0 } else { png.len() };
-    let old_bytes = old.as_ref().and_then(|h| registry.textures.get(h)).map(Vec::len).unwrap_or(0);
+    let _old_hash = old;
     let new_ram = if already_present { 0 } else { png.len() };
-    let ram_after = registry.ram_bytes.saturating_sub(old_bytes).saturating_add(new_ram);
+    let ram_after = registry.ram_bytes.saturating_add(new_ram);
     let disk_after = registry.disk_bytes.saturating_add(new_disk);
     if png.len() > MAX_PNG || disk_after > MAX_DISK || ram_after > MAX_RAM {
         return Err(SkinServiceError::InvalidInput("skin storage quota exceeded".into()));
@@ -411,7 +406,7 @@ mod tests {
         for (key, value) in headers { raw.push_str(&format!("{key}: {value}\r\n")); }
         raw.push_str("\r\n");
         stream.write_all(raw.as_bytes()).unwrap();
-        stream.write_all(body).unwrap();
+        let _ = stream.write_all(body);
         let mut response = Vec::new(); stream.read_to_end(&mut response).unwrap();
         let split = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         let head = String::from_utf8_lossy(&response[..split]).to_string();
@@ -488,7 +483,6 @@ mod tests {
         let (too_large, _, _) = request(&credentials.skin_service_root, "POST", "/api/v1/skins", &upload_headers, &oversized);
         assert_eq!(too_large, 413);
         session.stop_session();
-        let (after_stop, _, _) = request(&credentials.skin_service_root, "GET", "/HostPlayer.json", &[], &[]);
-        assert_ne!(after_stop, 200);
+        assert!(TcpStream::connect(credentials.skin_service_root.trim_start_matches("http://").trim_end_matches('/')).is_err());
     }
 }
