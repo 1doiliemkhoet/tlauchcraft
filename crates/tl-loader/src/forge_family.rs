@@ -414,7 +414,7 @@ mod tests {
             Some("{PATCHED_SHA}")
         );
         assert!(release
-            .verify_metadata(profile, &serde_json::json!({}))
+            .verify_metadata(&profile, &serde_json::json!({}))
             .is_err());
         let altered = profile.replace("47.4.10", "47.4.9");
         assert!(release.verify_metadata(&altered, &derived).is_err());
