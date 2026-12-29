@@ -845,7 +845,10 @@ mod tests {
             assert!(json.get("textures").is_some());
             assert!(json.get("skins").is_none());
             if username == "HostPlayer" {
-                assert_eq!(json["textures"]["default"].as_str(), Some(host_hash.as_str()));
+                assert_eq!(
+                    json["textures"]["default"].as_str(),
+                    Some(host_hash.as_str())
+                );
                 assert!(json["textures"].get("slim").is_none());
             } else {
                 assert_eq!(json["textures"]["slim"].as_str(), Some(guest_hash.as_str()));
@@ -891,7 +894,10 @@ mod tests {
             &credentials.skin_service_root,
             "POST",
             "/api/v1/session/join",
-            &[("Authorization", format!("Bearer {}", credentials.session_token))],
+            &[(
+                "Authorization",
+                format!("Bearer {}", credentials.session_token),
+            )],
             join_body,
         );
         assert_eq!(bearer_only, 401, "Bearer fallback must remain disabled");
