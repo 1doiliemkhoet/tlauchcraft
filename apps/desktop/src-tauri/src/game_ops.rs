@@ -505,12 +505,23 @@ fn preflight_work(instance_id:String,profile_id:String)->Result<LaunchPreflight,
 }
 
 #[tauri::command]
-pub async fn game_launch(app:AppHandle,state:State<'_,Arc<GameState>>,request:tl_core::LaunchRequest)->Result<StartedProcess,String>{
+pub async fn game_launch(
+    app:AppHandle,
+    state:State<'_,Arc<GameState>>,
+    lan_state:State<'_,Arc<crate::skin_ops::LanSkinState>>,
+    request:tl_core::LaunchRequest
+)->Result<StartedProcess,String>{
     let shared=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || launch_work(app,shared,request))
+    let lan_shared=lan_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || launch_work(app,shared,lan_shared,request))
         .await.map_err(|e|e.to_string())?
 }
-fn launch_work(app:AppHandle,state:Arc<GameState>,request:tl_core::LaunchRequest)->Result<StartedProcess,String>{
+fn launch_work(
+    app:AppHandle,
+    state:Arc<GameState>,
+    lan_state:Arc<crate::skin_ops::LanSkinState>,
+    request:tl_core::LaunchRequest
+)->Result<StartedProcess,String>{
     let i=find_instance(request.instance_id)?;
     if !matches!(&i.state,InstanceState::Ready){
         return Err("Instance not READY; complete verified publication".into())
@@ -549,13 +560,17 @@ fn launch_work(app:AppHandle,state:Arc<GameState>,request:tl_core::LaunchRequest
         }
         children.remove(&i.id);
     }
+    let lan_root=lan_state.root_for(profile.id,i.id);
     if let Some(spec)=provider {
-        let status=crate::skin_ops::prepare(&profile,&i,&paths.game_dir,spec)?;
+        let status=crate::skin_ops::prepare(&profile,&i,&paths.game_dir,spec,lan_root.as_deref())?;
         let _=app.emit("skin-selected",json!({
             "contract_version":1,"operation_id":i.id.to_string(),
             "instance_id":i.id.to_string(),"timestamp":chrono::Utc::now().to_rfc3339(),
             "phase":"skin_prepared","message_key":status,"details":{},"percent":null
         }));
+    } else if i.loader.kind==LoaderKind::Forge
+        && matches!(i.minecraft_version.as_str(),"1.16.5"|"1.20.1") {
+        crate::skin_ops::sync_launch_config(&profile,&i,&paths.game_dir,lan_root.as_deref())?;
     }
     let log_dir=dir.join("logs");
     fs::create_dir_all(&log_dir).map_err(|e|e.to_string())?;
