@@ -77,7 +77,6 @@ struct HostSession {
 struct GuestSession {
     profile_id: Uuid,
     skin_service_root: String,
-    session_token: String,
     peer_id: String,
 }
 /// Deliberately has no Debug/Serialize implementation: session_token cannot enter
