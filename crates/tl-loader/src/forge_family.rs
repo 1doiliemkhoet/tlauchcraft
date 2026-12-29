@@ -309,21 +309,29 @@ pub fn audit_forge_1201_metadata_for_release(
     } else {
         true
     };
-    if format!("{:x}", Sha1::digest(profile_json.as_bytes())) != release.profile_sha1
-        || format!("{:x}", Sha1::digest(&canonical)) != release.derived_canonical_sha1
-        || profile["minecraft"] != release.minecraft
-        || profile["version"] != expected_id
-        || patched_sha != Some(release.patched_sha1)
-        || derived["id"] != expected_id
-        || derived["inheritsFrom"] != release.minecraft
-        || derived["mainClass"] != release.main_class()
-        || profile["libraries"].as_array().map(Vec::len) != Some(release.profile_libraries)
-        || derived["libraries"].as_array().map(Vec::len) != Some(29)
+    let profile_hash_matches =
+        format!("{:x}", Sha1::digest(profile_json.as_bytes())) == release.profile_sha1;
+    let version_hash_matches =
+        format!("{:x}", Sha1::digest(&canonical)) == release.derived_canonical_sha1;
+    let identity_matches = profile["minecraft"] == release.minecraft
+        && profile["version"] == expected_id
+        && derived["id"] == expected_id
+        && derived["inheritsFrom"] == release.minecraft
+        && derived["mainClass"] == release.main_class();
+    let patched_hash_matches = patched_sha == Some(release.patched_sha1);
+    let inventory_matches = profile["libraries"].as_array().map(Vec::len)
+        == Some(release.profile_libraries)
+        && derived["libraries"].as_array().map(Vec::len) == Some(29);
+    if !profile_hash_matches
+        || !version_hash_matches
+        || !identity_matches
+        || !patched_hash_matches
+        || !inventory_matches
         || !graph_matches
         || !output_hashes_match
     {
         return Err(LoaderError::InvalidMetadata(format!(
-            "Forge {} metadata or processor graph differs from audited release",
+            "Forge {} metadata audit mismatch: profile_sha1={profile_hash_matches}, version_sha1={version_hash_matches}, identity={identity_matches}, patched_sha1={patched_hash_matches}, inventory={inventory_matches}, graph={graph_matches}, outputs={output_hashes_match}",
             release.forge
         )));
     }
@@ -372,7 +380,8 @@ mod tests {
         ))
         .unwrap();
         let release = reviewed_forge_release("1.20.1", "47.4.10").unwrap();
-        assert!(release.verify_metadata(profile, &derived).is_ok());
+        let audit = release.verify_metadata(profile, &derived);
+        assert!(audit.is_ok(), "unexpected Forge metadata audit failure: {audit:?}");
         let plan = release.client_blueprint(profile, &derived).unwrap();
         assert_eq!(plan.steps.len(), 6);
         assert_eq!(plan.steps[0].jar, "net.minecraftforge:installertools:1.4.1");
