@@ -752,6 +752,7 @@ fn pack_cancel(operation_id: String) -> Result<(), String> {
 fn main() {
     tauri::Builder::default()
         .manage(Arc::new(game_ops::GameState::default()))
+        .manage(Arc::new(skin_ops::LanSkinState::default()))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             desktop_capabilities,
@@ -761,6 +762,10 @@ fn main() {
             skin_ops::skin_import,
             skin_ops::skin_select,
             skin_ops::skin_preview,
+            skin_ops::lan_skin_list_private_ipv4,
+            skin_ops::lan_skin_start_session,
+            skin_ops::lan_skin_stop_session,
+            skin_ops::lan_skin_join_and_upload,
             instance_list,
             pack_inspect,
             pack_api_key_configured,
