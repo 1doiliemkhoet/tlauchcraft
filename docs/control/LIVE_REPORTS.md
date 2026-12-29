@@ -24,7 +24,7 @@
 | [Chat 4](#chat-4--modpack-zip-import) | Stage 2 DeceasedCraft import prep (`tl-pack`) | **PR #66 DRAFT · WINDOWS CI PASS · E2E NOT_VERIFIED** | [#66](https://github.com/1doiliemkhoet/tlauchcraft/pull/66) · historical [#35](https://github.com/1doiliemkhoet/tlauchcraft/pull/35) → [#32](https://github.com/1doiliemkhoet/tlauchcraft/pull/32) | [Windows Rust #52513470005](https://github.com/1doiliemkhoet/tlauchcraft/actions/runs/52513470005): fmt/Clippy/305 tests PASS | Chat 3 Forge 47.4.10 + Chat 7 UI + real launch pending |
 | [Chat 5](#chat-5--trusted-lan-multiplayer) | Trusted LAN Multiplayer | **G7.2 PR #69 DRAFT · G1 WINDOWS CI PASS · G7 E2E NOT_TESTED** | [#69](https://github.com/1doiliemkhoet/tlauchcraft/pull/69) | [Windows Rust #52531822569](https://github.com/1doiliemkhoet/tlauchcraft/actions/runs/52531822569): PASS | G1 CODE verified · G7 real-device skin visibility NOT_VERIFIED |
 | [Chat 6](#chat-6--offline-skin-manager) | Offline Skin Manager | **#11/#30 MERGED · #64 DRAFT (G7.2 client adapter CI PASS)** | [#64](https://github.com/1doiliemkhoet/tlauchcraft/pull/64) | [Windows CI #52508857303](https://github.com/1doiliemkhoet/tlauchcraft/actions/runs/52508857303): fmt/Clippy + **300/300 PASS** | G7.2 client code PASS · **real peer visibility NOT_VERIFIED; auth header alignment pending review** |
-| [Chat 7](#chat-7--deceasedcraft-blocked-mod-ui--incremental-manual-import) | DeceasedCraft blocked-mod UI & incremental import | **IN_PROGRESS · PR #68 DRAFT** | [#68](https://github.com/1doiliemkhoet/tlauchcraft/pull/68) | Vitest/build PASS so far; Tauri Rust + NSIS running | G1 pending final Windows CI; G5/E2E NOT_TESTED |
+| [Chat 7](#chat-7--g72-trusted-lan-skin-desktop-ipc--ui) | G7.2 Trusted LAN Skin Desktop IPC & UI | **IN_PROGRESS · PR #71 DRAFT** | [#71](https://github.com/1doiliemkhoet/tlauchcraft/pull/71) | Vitest/Tauri Rust + NSIS running | G1 pending Windows CI; G7.2 real peer E2E NOT_TESTED |
 
 ---<!-- CHAT-01:START -->
 ## Chat 1 — Foundation & Persistence
@@ -296,25 +296,24 @@ ontract. No self-merge.
 ---
 
 <!-- CHAT-07:START -->
-## Chat 7 — DeceasedCraft Blocked-Mod UI & Incremental Manual Import
+## Chat 7 — G7.2 Trusted LAN Skin Desktop IPC & UI
 
 - **Status:** `IN_PROGRESS` / `PR_OPEN_UNREVIEWED`; 2026-12-29.
-- **Chat:** 7 — DeceasedCraft blocked-mod UI and incremental manual import.
-- **Branch:** `feat/tl-07-deceasedcraft-manual-import-ui`, created from latest `develop` after PRs #64, #65 and #66 merged; subsequently synchronized with the latest report-only `develop` commits.
-- **Base commit at creation:** `ebfd58238a7603f2182bcebe5b249d16a891439b`.
-- **Current feature HEAD:** [`c026b5420a0eea9b280c5ce7dc944078e1c1e31d`](https://github.com/1doiliemkhoet/tlauchcraft/commit/c026b5420a0eea9b280c5ce7dc944078e1c1e31d) (merge sync contains only the Chat 7 branch changes plus current report file from develop).
-- **PR:** [#68](https://github.com/1doiliemkhoet/tlauchcraft/pull/68), OPEN / DRAFT / NOT MERGED.
-- **Files changed in PR comparison (6):** `apps/desktop/src-tauri/src/main.rs`, `apps/desktop/src/backend.ts`, `apps/desktop/src/App.tsx`, `apps/desktop/src/desktopState.ts`, `apps/desktop/src/backend.test.ts`, `apps/desktop/src/desktopState.test.ts`. No `crates/**` edits; no G7.2 LAN Skin integration.
-- **Architecture/API changes:** Tauri staging returns typed blocked-mod records with project/file IDs, filename, availability, reason, and official CurseForge project-page URL. Staging stores the resolver report and archive SHA-256 in an operation-ID keyed in-process cache. New `pack_import_restricted_incremental` verifies source archive identity and manifest pair, then calls `tl_pack::manual_import::import_restricted_mod_for_target()` using that cached resolver report. It does not resolve the full 423-file pack again. On success it removes only that file pair from the cached report and returns the remaining blocked list. The React UI updates only the imported pair and retains a visible verified-JAR receipt list.
-- **Unit tests (command/results):** `npm test` and `npm run build` passed on code commit `982f2b5`; reruns for synchronized HEAD `c026b542` are pending in [Desktop Windows checks #52519957434](https://github.com/1doiliemkhoet/tlauchcraft/actions/runs/52519957434).
-- **Integration tests (command/results):** Tauri Rust `cargo +stable check --locked` and `cargo +stable test --locked` pending in Desktop Windows checks #52519957434. Rust tests added for both `NeedsManualDownload` and `MetadataDenied403`.
-- **Real E2E tests (device/version/loader/evidence):** `NOT_TESTED`; no actual DeceasedCraft JAR import, Forge launch, or gameplay evidence claimed.
-- **Verified gates:** Frontend npm install/test/build passed on code commit `982f2b5`. Rust Foundation baseline PASS on merged Chat 4 PR #66 [run #52513470005](https://github.com/1doiliemkhoet/tlauchcraft/actions/runs/52513470005).
-- **Unverified gates:** G1 awaits Tauri Rust checks/tests on synchronized HEAD. G5 real DeceasedCraft import/launch `NOT_TESTED`. G8 current NSIS installer build/smoke pending [run #52519957427](https://github.com/1doiliemkhoet/tlauchcraft/actions/runs/52519957427). Rust Foundation workflow is path-filtered to crate/workspace changes and did not trigger for this Desktop-only PR; Desktop Windows checks covers the changed Tauri crate.
-- **Risks:** Resolver snapshot is process-memory scoped to the active launcher session; after launcher restart the user must stage the pack again before incremental import. The command fails closed if the snapshot is absent or source archive SHA-256 differs. The previous full-resolver import command remains registered for compatibility; the UI uses only the incremental command.
-- **Blocked by:** Completion of current Desktop Windows Tauri Rust checks and G8 NSIS installer validation.
-- **Next Control decision:** Review PR #68 after current-head Windows checks complete. No self-merge.
-
+- **Prerequisites verified:** PR #68 merged at `c026b5420a0eea9b280c5ce7dc944078e1c1e31d`; PR #69 merged at `d1eb5008595a9e3db9602781f80b684efad8744c`. Both are closed/merged into `develop`.
+- **Branch:** `feat/tl-07-g72-lan-skin-ui`, created from `develop` SHA `eba7b93ef6d2837eff6cb3e71218b5c8bb05d553` after both prerequisite PRs merged.
+- **Current feature HEAD:** [`3b775fdaf2a73ece1ee06ccb34ca4f5200396841`](https://github.com/1doiliemkhoet/tlauchcraft/commit/3b775fdaf2a73ece1ee06ccb34ca4f5200396841).
+- **PR:** [#71](https://github.com/1doiliemkhoet/tlauchcraft/pull/71), OPEN / DRAFT / NOT MERGED.
+- **Files changed (10):** Desktop-only paths under `apps/desktop/**`: Tauri `Cargo.toml`/`Cargo.lock`, `skin_ops.rs`, `game_ops.rs`, `main.rs`, frontend `backend.ts`, `App.tsx`, `desktopState.ts`, and Vitest files. No `crates/**` changes.
+- **Architecture/API changes:** Host Tauri commands discover a private IPv4 route, start `tl-lan::skin_service::start_session`, optionally register the selected host PNG, and return the service URL/token to the UI (masked by default). The service object and token remain in process memory; the token is not logged, persisted to disk, or passed as JVM arguments. Guest joins with `POST /api/v1/session/join`, obtains `peer_id`, then uses `tl-skin::provider::upload_lan_skin` to send the PNG through the v1.2 upload contract; Guest token is not retained after upload. Guest root/peer mapping is kept in memory by instance for the next Forge prelaunch.
+- **Prelaunch/config lifecycle:** Forge 1.16.5 / 1.20.1 launch obtains an opt-in LAN root from Tauri state and calls the provider config writer; absent session passes `None`, which writes only `TLaunchCraftLocal` and removes stale `TLaunchCraftLAN`. Stop and app-state teardown stop the host service, clear Guest mappings and reset managed Forge configs. Status remains `LAN Skin Configured (Unverified in-game)`; no game rendering/peer visibility claim.
+- **Unit tests (command/results):** Vitest tests added for Host/Guest state labels, HTTP error mapping and secret redaction; backend IPC tests added for list/start/stop/join. Execution pending [Desktop Windows checks #52533901050](https://github.com/1doiliemkhoet/tlauchcraft/actions/runs/52533901050).
+- **Integration tests (command/results):** Tauri Rust tests added for private IPv4 validation and CustomSkinLoader LAN-on/LAN-off cleanup. Windows MSVC compile/tests pending in [Desktop Windows checks #52533901050](https://github.com/1doiliemkhoet/tlauchcraft/actions/runs/52533901050).
+- **Real E2E tests (device/version/loader/evidence):** `NOT_TESTED`; no real two-PC Forge skin visibility or F5 rendering evidence. The earlier LAN multiplayer project testing is not evidence for this new skin IPC path.
+- **Verified gates:** Prerequisite G7.2 foundation code PRs #64/#69 and Desktop DeceasedCraft PR #68 are merged; branch diff confirmed to contain only the 10 permitted Desktop paths.
+- **Unverified gates:** New PR #71 Desktop Windows checks and G8 NSIS are running: [Desktop #52533901050](https://github.com/1doiliemkhoet/tlauchcraft/actions/runs/52533901050), [NSIS #52533901211](https://github.com/1doiliemkhoet/tlauchcraft/actions/runs/52533901211). G7.2 real-game/peer E2E remains `NOT_TESTED`.
+- **Risks / limitations:** IPv4 discovery currently returns the active private route selected by the OS, not a full enumeration of every adapter; multi-NIC selection needs further validation. Guest root/peer mapping is process-memory scoped and must be joined again after launcher restart. Session token is shown only to Host UI because sharing it is required to authorize Guests.
+- **Blocked by:** Windows Desktop Rust compile/tests and NSIS installer validation.
+- **Next Control decision:** Review PR #71 after both mandatory Windows workflows complete. No self-merge.
 <!-- CHAT-07:END -->
 
 ---
