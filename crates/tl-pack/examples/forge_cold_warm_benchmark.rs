@@ -52,7 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _warm = prepare_official_windows_1165_with_metrics(
         &"a".repeat(64),
         "1.20.1",
-        "47.4.0",
+        "47.4.10",
         "benchmark-warm",
         &root,
         &java,
@@ -68,7 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "schema": "tl-pack-forge-cold-warm-benchmark/v1",
             "machine": env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown".into()),
             "minecraft": "1.20.1",
-            "forge": "47.4.0",
+            "forge": "47.4.10",
             "java": java,
             "cold": { "wall_ms": cold_wall_ms, "metrics": cold },
             "warm": { "wall_ms": warm_wall_ms, "metrics": warm },
