@@ -121,6 +121,7 @@ pub enum SkinServiceError {
     InvalidBind(String),
     Io(String),
     Stopped,
+    QuotaExceeded,
     InvalidInput(String),
 }
 impl From<std::io::Error> for SkinServiceError {
@@ -334,6 +335,7 @@ fn handle_connection(shared: &Arc<Shared>, remote: SocketAddr, stream: &mut TcpS
             match register_skin(shared, peer_id, username, remote_ip, model, &body) {
                 Ok(_) => Response::empty(201),
                 Err(SkinServiceError::InvalidInput(_)) => Response::empty(400),
+                Err(SkinServiceError::QuotaExceeded) => Response::empty(413),
                 Err(SkinServiceError::Stopped) => Response::empty(503),
                 Err(_) => Response::empty(413),
             }
@@ -382,15 +384,13 @@ fn register_skin(shared: &Arc<Shared>, peer_id: &str, username: &str, remote_ip:
             return Err(SkinServiceError::InvalidInput("peer binding mismatch".into()));
         }
     }
-    let old = registry.skins.get(username).map(|v| v.sha256.clone());
     let already_present = registry.textures.contains_key(&hash);
     let new_disk = if already_present { 0 } else { png.len() };
-    let _old_hash = old;
     let new_ram = if already_present { 0 } else { png.len() };
     let ram_after = registry.ram_bytes.saturating_add(new_ram);
     let disk_after = registry.disk_bytes.saturating_add(new_disk);
     if png.len() > MAX_PNG || disk_after > MAX_DISK || ram_after > MAX_RAM {
-        return Err(SkinServiceError::InvalidInput("skin storage quota exceeded".into()));
+        return Err(SkinServiceError::QuotaExceeded);
     }
     if !already_present {
         fs::write(shared.storage_dir.join(&hash), png)?;
@@ -499,6 +499,18 @@ mod tests {
         let (duplicate, _, _) = request(&credentials.skin_service_root, "POST", "/api/v1/session/join", &[
             ("X-Session-Token",credentials.session_token.clone())], br#"{"profile_id":"other","offline_username":"guestplayer"}"#);
         assert_eq!(duplicate, 409);
+        for index in 0..(MAX_PEERS - 1) {
+            let username = format!("Peer{index}");
+            let join = format!(r#"{{"profile_id":"profile-{index}","offline_username":"{username}"}}"#);
+            let (status, _, _) = request(&credentials.skin_service_root, "POST", "/api/v1/session/join",
+                &[("X-Session-Token", credentials.session_token.clone())], join.as_bytes());
+            assert_eq!(status, 201);
+        }
+        let (peer_quota, _, _) = request(&credentials.skin_service_root, "POST", "/api/v1/session/join",
+            &[("X-Session-Token", credentials.session_token.clone())],
+            br#"{"profile_id":"overflow","offline_username":"Overflow"}"#);
+        assert_eq!(peer_quota, 413);
+
         let oversized = vec![0u8; MAX_PNG + 1];
         let (too_large, _, _) = request(&credentials.skin_service_root, "POST", "/api/v1/skins", &upload_headers, &oversized);
         assert_eq!(too_large, 413);
