@@ -904,7 +904,18 @@ mod tests {
         assert_eq!(bytes, payload.len() as u64);
         assert_eq!(files, 1);
         assert_eq!(fs::read(cache.join("generated/forge-client.jar")).unwrap(), payload);
+        fs::write(cache.join("generated/forge-client.jar"), b"one-byte-corruption").unwrap();
+        let (rebuilt_bytes, rebuilt_files) = populate_processor_cache(
+            &request,
+            &cache,
+            "cache-test-0003",
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!((rebuilt_bytes, rebuilt_files), (payload.len() as u64, 1));
+        assert_eq!(fs::read(cache.join("generated/forge-client.jar")).unwrap(), payload);
         assert!(!temp.path().join("cache/.key-stage-cache-test-0001").exists());
+        assert!(!temp.path().join("cache/.key-stage-cache-test-0003").exists());
     }
 
     #[test]
