@@ -338,3 +338,113 @@ fn forge_slim_provider_stages_a_selected_texture() {
         assert_eq!(report.model, Some(Model::Slim));
     }
 }
+
+
+fn png_height(height: u32) -> Vec<u8> {
+    encode_png(&SkinImage {
+        height,
+        rgba: vec![255; 64 * height as usize * 4],
+    })
+    .unwrap()
+}
+
+#[test]
+fn forge_config_opt_in_adds_lan_source_and_opt_out_removes_stale_root() {
+    use tl_skin::provider::configure_forge;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("CustomSkinLoader/CustomSkinLoader.json");
+    let root = "http://192.168.1.42:8765/";
+
+    configure_forge(dir.path(), &Model::Classic, Some(root)).unwrap();
+    let active: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let sources = active["loadlist"].as_array().unwrap();
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources[0]["name"], "TLaunchCraftLocal");
+    assert_eq!(sources[0]["type"], "Legacy");
+    assert_eq!(sources[0]["skin"], "LocalSkin/skins/{USERNAME}.png");
+    assert_eq!(sources[1]["name"], "TLaunchCraftLAN");
+    assert_eq!(sources[1]["type"], "CustomSkinAPI");
+    assert_eq!(sources[1]["root"], root);
+
+    // The same config writer is invoked on Singleplayer / LAN-disabled launches.
+    tl_skin::provider::configure_forge_local(dir.path(), &Model::Classic).unwrap();
+    let local_only: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(local_only["loadlist"].as_array().unwrap().len(), 1);
+    assert_eq!(local_only["loadlist"][0]["name"], "TLaunchCraftLocal");
+    assert!(!fs::read_to_string(&path).unwrap().contains("192.168.1.42"));
+}
+
+#[test]
+fn skin_service_root_rejects_non_private_or_malformed_urls() {
+    use tl_skin::provider::validate_skin_service_root;
+    assert!(validate_skin_service_root("http://192.168.1.42:8765/").is_ok());
+    for root in [
+        "http://192.168.1.42:8765",
+        "http://192.168.1.42:8765/{username}",
+        "http://8.8.8.8:8765/",
+        "http://0.0.0.0:8765/",
+        "http://user:pass@192.168.1.42:8765/",
+        "https://192.168.1.42:8765/",
+        "http://localhost:8765/",
+        "http://192.168.1.42:0/",
+    ] {
+        assert!(
+            validate_skin_service_root(root).is_err(),
+            "root should be rejected: {root}"
+        );
+    }
+}
+
+#[test]
+fn guest_skin_upload_payload_supports_classic_and_slim_but_not_legacy_slim() {
+    use tl_skin::provider::prepare_skin_upload;
+    let root = "http://10.0.0.8:9000/";
+    let token = "test-session-token-never-log";
+    let peer_id = "peer-guest-001";
+
+    let classic_bytes = png_height(32);
+    let classic = prepare_skin_upload(
+        root,
+        token,
+        peer_id,
+        "GuestClassic",
+        &Model::Classic,
+        &classic_bytes,
+    )
+    .unwrap();
+    assert_eq!(classic.endpoint(), "http://10.0.0.8:9000/api/v1/skins");
+    assert_eq!(classic.offline_username(), "GuestClassic");
+    assert_eq!(classic.skin_model(), "classic");
+    assert_eq!(classic.peer_id(), peer_id);
+    assert_eq!(classic.png_bytes(), classic_bytes);
+    assert_eq!(
+        classic.skin_sha256(),
+        &format!("{:x}", sha2::Sha256::digest(&classic_bytes))
+    );
+
+    let slim_bytes = png_height(64);
+    let slim = prepare_skin_upload(
+        root,
+        token,
+        peer_id,
+        "GuestSlim",
+        &Model::Slim,
+        &slim_bytes,
+    )
+    .unwrap();
+    assert_eq!(slim.skin_model(), "slim");
+    assert_eq!(slim.png_bytes(), slim_bytes);
+
+    let legacy_slim = png_height(32);
+    assert!(prepare_skin_upload(
+        root,
+        token,
+        peer_id,
+        "GuestSlim",
+        &Model::Slim,
+        &legacy_slim,
+    )
+    .is_err());
+}
