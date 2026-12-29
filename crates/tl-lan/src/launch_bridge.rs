@@ -1,7 +1,10 @@
 //! Read-only bridge between Chat 2's actual launched Minecraft processes,
 //! Chat 4's installed modpack receipts, and Chat 1's canonical offline IDs.
 //! This module NEVER launches untrusted code, changes firewall rules, or mints G6 PASS.
-pub use crate::skin_service::{register_host_skin, start_session, stop_session, SessionConfig, SessionCredentials, SkinModel, SkinSession};
+pub use crate::skin_service::{
+    register_host_skin, start_session, stop_session, SessionConfig, SessionCredentials, SkinModel,
+    SkinSession,
+};
 
 use crate::{
     direct_connect_address,
