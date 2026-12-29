@@ -289,8 +289,6 @@ fn download_file(
     }
 }
 
-/// Starts a new staging transaction, retains incomplete staging on failure for
-/// diagnosis/manual repair, and reports EVERY required missing mod.
 /// Generic bounded worker pool. Results are stored by input index, not
 /// completion order, so callers retain deterministic manifest ordering.
 fn bounded_parallel_map<T, R, F>(items: &[T], max_workers: usize, operation: F) -> Vec<R>
@@ -337,7 +335,7 @@ fn download_files_bounded(
     files: &[&CurseForgeFile],
     stage: &Path,
     cancelled: &AtomicBool,
-) -> Vec<Result<InstalledMod, String>> {
+) -> Vec<Result<(InstalledMod, u128), String>> {
     bounded_parallel_map(files, MAX_PARALLEL_MOD_DOWNLOADS, |entry| {
         if cancelled.load(Ordering::Relaxed) {
             Err("cancelled".into())
@@ -347,6 +345,8 @@ fn download_files_bounded(
     })
 }
 
+/// Starts a new staging transaction, retains incomplete staging on failure for
+/// diagnosis/manual repair, and reports EVERY required missing mod.
 /// Caller must never treat a staged directory as a playable, READY instance.
 pub fn stage_curseforge_downloads(
     archive: &Path,
