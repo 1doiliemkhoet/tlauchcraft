@@ -543,6 +543,15 @@ export default function App() {
               </div>
               {mod.availability === 'needs_manual_download' && <button disabled={busy || !mod.can_manual_import} onClick={() => importManualMod(mod.project_id, mod.file_id)}>Import JAR</button>}
             </div>)}
+            {packManualImports.length > 0 && <div className="panel">
+              <h4>Manually imported and verified JARs</h4>
+              {packManualImports.map(mod => <div className="item" key={mod.project_id+'-'+mod.file_id}>
+                <strong>{mod.relative_path.split('/').pop()}</strong>
+                <span>Project {mod.project_id} · File {mod.file_id}</span>
+                <span>Status: VERIFIED — matched official CurseForge SHA-1</span>
+                <span className="mono">SHA-256 {mod.actual_sha256}</span>
+              </div>)}
+            </div>}
           </div>}
         </div>}{!caps.features.pack_inspection && <Unavailable feature="pack_inspection"/>}{!caps.features.modpacks && <Notice>Full modpack installation and Play still require trusted Forge execution, instance audit and atomic publication.</Notice>}</div>}
         {page === 'skins' && <div className="panel">
