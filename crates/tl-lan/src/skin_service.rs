@@ -48,7 +48,7 @@ pub struct SessionCredentials {
     pub skin_service_root: String,
     pub session_token: String,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct JoinResponse {
     peer_id: String,
     skin_service_root: String,
