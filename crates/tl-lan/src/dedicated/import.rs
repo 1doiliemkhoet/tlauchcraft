@@ -558,8 +558,10 @@ mod tests {
         fs::create_dir(tmp.path().join("server-pack")).unwrap();
         let zip = fixture(tmp.path(), "mods/test.jar", 0);
         let updates = std::cell::RefCell::new(Vec::new());
-        import_server_pack_with_progress(tmp.path(), &zip, |progress| updates.borrow_mut().push(progress))
-            .unwrap();
+        import_server_pack_with_progress(tmp.path(), &zip, |progress| {
+            updates.borrow_mut().push(progress)
+        })
+        .unwrap();
         let updates = updates.into_inner();
         assert!(updates.iter().any(|item| item.stage == "extracting"
             && item.entries_processed == 1
