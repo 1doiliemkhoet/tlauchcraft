@@ -884,7 +884,7 @@ mod tests {
             );
         }
         assert!(reject_protected_storage_path(Path::new(
-            r"C:\\Users\\tester\\.tl-cache\\maven"
+            r"C:/Users/tester/.tl-cache/maven"
         ))
         .is_ok());
     }
@@ -924,12 +924,17 @@ mod tests {
             reject_symlink_ancestors(&jar_through_junction).is_err(),
             "JAR input through a junction/reparse point must be rejected"
         );
+        assert!(
+            verify_sha1(&jar_through_junction, &"0".repeat(40)).is_err(),
+            "processor JAR hashing must reject the reparse-point ancestor"
+        );
         let fresh_stage = junction.join("new-stage");
         assert!(
             reject_symlink_ancestors(&fresh_stage).is_err(),
             "fresh stage parent reparse point must be rejected before creation"
         );
         assert!(!fresh_stage.exists());
+        fs::remove_dir(&junction).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 
