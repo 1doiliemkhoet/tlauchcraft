@@ -660,6 +660,79 @@ fn observed_hashes(path: &Path) -> Result<(u64, String, String), String> {
     ))
 }
 
+/// Copy a local mod while hashing the source stream once, then independently
+/// hash the destination. The preview digest binds the bytes copied to the
+/// earlier inventory pass; re-reading the source after the copy is redundant.
+fn copy_verified_local_mod(
+    source: &Path,
+    target: &Path,
+    expected: (u64, &str, &str),
+    cancelled: &AtomicBool,
+) -> Result<(), String> {
+    no_symlink_ancestors(source)?;
+    no_symlink_ancestors(target)?;
+    let metadata = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
+    if !metadata.file_type().is_file() || metadata.len() != expected.0 {
+        return Err("source file type/size changed since preview".into());
+    }
+
+    let result = (|| -> Result<(), String> {
+        let mut input = File::open(source).map_err(|e| e.to_string())?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)
+            .map_err(|e| format!("local mod destination is already occupied: {e}"))?;
+        let mut sha1 = Sha1::new();
+        let mut sha256 = Sha256::new();
+        let mut copied = 0u64;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            if cancelled.load(Ordering::SeqCst) {
+                return Err("local mod copy cancelled".into());
+            }
+            let count = input.read(&mut buffer).map_err(|e| e.to_string())?;
+            if count == 0 {
+                break;
+            }
+            copied = copied.checked_add(count as u64).ok_or("local mod byte overflow")?;
+            if copied > expected.0 {
+                return Err("source grew during copy".into());
+            }
+            sha1.update(&buffer[..count]);
+            sha256.update(&buffer[..count]);
+            output.write_all(&buffer[..count]).map_err(|e| e.to_string())?;
+        }
+        output.flush().map_err(|e| e.to_string())?;
+        output.sync_all().map_err(|e| e.to_string())?;
+        drop(output);
+
+        let copied_hashes = (
+            copied,
+            format!("{:x}", sha1.finalize()),
+            format!("{:x}", sha256.finalize()),
+        );
+        if copied_hashes.0 != expected.0
+            || !copied_hashes.1.eq_ignore_ascii_case(expected.1)
+            || !copied_hashes.2.eq_ignore_ascii_case(expected.2)
+        {
+            return Err("source bytes differ from the preview digest".into());
+        }
+        let source_after = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
+        if !source_after.file_type().is_file() || source_after.len() != copied {
+            return Err("source changed type/size during copy".into());
+        }
+        if observed_hashes(target)? != copied_hashes {
+            return Err("destination digest differs from copied source".into());
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(target);
+    }
+    result
+}
+
 /// Fail-closed selection validation. May be used for UI preflight before any
 /// Forge processor runs; no CurseForge API key is needed.
 fn selection(
@@ -780,24 +853,14 @@ pub fn stage_installed_curseforge(
         }
         let target = target_mods.join(&name);
         no_symlink_ancestors(&target)?;
-        let mut from =
-            File::open(installed_profile.join("mods").join(&name)).map_err(|e| e.to_string())?;
-        let mut to = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-            .map_err(|e| format!("Local mod destination is already occupied: {name}: {e}"))?;
-        let copied = std::io::copy(&mut from, &mut to).map_err(|e| e.to_string())?;
-        to.flush().map_err(|e| e.to_string())?;
-        to.sync_all().map_err(|e| e.to_string())?;
-        drop(to);
-        if copied != bytes
-            || observed_hashes(&target)? != (bytes, local_sha1.clone(), observed_sha256.clone())
-            || observed_hashes(&installed_profile.join("mods").join(&name))?
-                != (bytes, local_sha1.clone(), observed_sha256.clone())
-        {
-            return Err(format!("Local mod changed during copy: {name}"));
-        }
+        let source = installed_profile.join("mods").join(&name);
+        copy_verified_local_mod(
+            &source,
+            &target,
+            (bytes, &local_sha1, &observed_sha256),
+            cancelled,
+        )
+        .map_err(|error| format!("Local mod changed during copy ({name}): {error}"))?;
         result.push(VerifiedModReceipt {
             project_id,
             file_id,
@@ -1065,6 +1128,43 @@ mod tests {
         // individual JAR is never trusted as part of the selected profile.
         assert!(observed_hashes(&mod_file).is_err());
     }
+    #[test]
+    fn local_mod_copy_hashes_stream_and_verifies_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source.jar");
+        let target = temp.path().join("stage/mods/source.jar");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&source, b"stable mod bytes").unwrap();
+        let expected = observed_hashes(&source).unwrap();
+        copy_verified_local_mod(
+            &source,
+            &target,
+            (expected.0, &expected.1, &expected.2),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&source).unwrap(), fs::read(&target).unwrap());
+    }
+
+    #[test]
+    fn local_mod_copy_rejects_source_changed_after_preview() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source.jar");
+        let target = temp.path().join("stage/mods/source.jar");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&source, b"original bytes").unwrap();
+        let expected = observed_hashes(&source).unwrap();
+        fs::write(&source, b"changed--bytes").unwrap();
+        let result = copy_verified_local_mod(
+            &source,
+            &target,
+            (expected.0, &expected.1, &expected.2),
+            &AtomicBool::new(false),
+        );
+        assert!(result.is_err());
+        assert!(!target.exists());
+    }
+
     #[test]
     fn unsafe_filename_refused() {
         let bad: LocalProfile = serde_json::from_str(r#"{"installedAddons":[{"addonID":12,"installedFile":{"id":34,"fileName":"../evil.jar"}}]}"#).unwrap();
