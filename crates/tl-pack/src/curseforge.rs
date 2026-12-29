@@ -618,12 +618,13 @@ mod tests {
         assert_eq!(result.needs_action_count, 1);
         assert_eq!(
             result.files[0].availability,
-            FileAvailability::NeedsManualDownload
+            FileAvailability::InvalidMetadata
         );
+        assert!(!result.files[0].allows_manual_import());
         assert!(!result.ready);
     }
     #[test]
-    fn rejects_untrusted_delivery_hosts() {
+    fn rejects_untrusted_delivery_hosts {
         for url in [
             "http://edge.forgecdn.net/file",
             "https://127.0.0.1/file",
@@ -657,8 +658,9 @@ mod tests {
         let report = resolve_curseforge_files(&metadata(), &api, "fake-key").unwrap();
         assert_eq!(
             report.files[0].availability,
-            FileAvailability::NeedsManualDownload
+            FileAvailability::InvalidMetadata
         );
+        assert!(!report.files[0].allows_manual_import());
         assert_eq!(report.needs_action_count, 1);
         assert!(!report.ready);
     }
@@ -789,7 +791,7 @@ mod tests {
             result
                 .files
                 .iter()
-                .filter(|f| f.availability == FileAvailability::PermissionDenied)
+                .filter(|f| f.availability == FileAvailability::MetadataDenied403)
                 .count(),
             2
         );
@@ -816,9 +818,9 @@ mod tests {
     }
 
     #[test]
-    fn permission_denied_is_explicit() {
+    fn unauthorized_api_key_is_explicit() {
         let api = MockApi {
-            file_status: 403,
+            file_status: 401,
             body: "denied",
             fallback: "",
         };
