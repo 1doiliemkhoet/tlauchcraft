@@ -5,13 +5,15 @@ use crate::forge_publish::ApprovedForgePublishInputs;
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 use tl_loader::{
     forge_graph::{BoundValue, ForgeBindings, InstallerEntryEvidence},
@@ -19,11 +21,128 @@ use tl_loader::{
         ForgeLibraryOrigin, PackForgeSelection, VerifiedForgeJava, VerifiedForgeLibrary,
     },
     forge_provenance::{audit_official_forge_metadata, SourceRequirement},
-    runtime::{VerifiedProcessorExecution, VerifiedProcessorJar},
+    runtime::{
+        ForgeProcessorCacheKey, ProcessorCacheDisposition, ProcessorExecutionProvenance,
+        VerifiedProcessorExecution, VerifiedProcessorJar,
+        FORGE_1201_47410_CLIENT_PROCESSOR_GRAPH_SHA1,
+    },
 };
 use zip::ZipArchive;
 
+
 const MAX_LIB: u64 = 256 * 1024 * 1024;
+
+struct ProcessorCacheLock {
+    path: PathBuf,
+}
+impl Drop for ProcessorCacheLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn acquire_processor_cache_lock(
+    path: &Path,
+    cancelled: &AtomicBool,
+) -> Result<ProcessorCacheLock, String> {
+    let started = Instant::now();
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("processor cache lock wait cancelled".into());
+        }
+        match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(mut file) => {
+                writeln!(file, "pid={}", std::process::id()).map_err(|e| e.to_string())?;
+                file.sync_all().map_err(|e| e.to_string())?;
+                return Ok(ProcessorCacheLock { path: path.to_path_buf() });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if started.elapsed() > Duration::from_secs(60) {
+                    return Err("timed out waiting for Forge processor cache lock".into());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => return Err(format!("Forge processor cache lock: {error}")),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_cache_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x0400 != 0
+}
+#[cfg(not(windows))]
+fn is_cache_reparse_point(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// Populate only from an already sealed execution request. The staging directory
+/// is private and renamed atomically while holding a process-wide file lock.
+fn populate_processor_cache(
+    request: &tl_loader::runtime::ProcessorRunRequest,
+    cache_root: &Path,
+    operation_id: &str,
+    cancelled: &AtomicBool,
+) -> Result<(u64, u64), String> {
+    let parent = cache_root.parent().ok_or("invalid Forge processor cache parent")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    no_symlink(parent)?;
+    let lock_path = cache_root.with_extension("lock");
+    let _lock = acquire_processor_cache_lock(&lock_path, cancelled)?;
+    if cancelled.load(Ordering::SeqCst) {
+        return Err("processor cache population cancelled".into());
+    }
+    let stage = parent.join(format!(
+        ".{}-stage-{}",
+        cache_root.file_name().and_then(|x| x.to_str()).ok_or("invalid cache key path")?,
+        operation_id
+    ));
+    if fs::symlink_metadata(&stage).is_ok() {
+        return Err("Forge processor cache staging path already exists".into());
+    }
+    fs::create_dir(&stage).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let mut bytes = 0_u64;
+        let mut files = 0_u64;
+        for processor in &request.processors {
+            for output in &processor.outputs {
+                if cancelled.load(Ordering::SeqCst) {
+                    return Err("processor cache population cancelled".into());
+                }
+                let relative = crate::safe_path(&output.relative_path).map_err(|e| e.to_string())?;
+                let source = request.stage_root.join(&relative);
+                no_symlink(&source)?;
+                verify(&source, &output.sha1, None, MAX_LIB)?;
+                let destination = stage.join(&relative);
+                let destination_parent = destination.parent().ok_or("invalid cache output parent")?;
+                fs::create_dir_all(destination_parent).map_err(|e| e.to_string())?;
+                no_symlink(destination_parent)?;
+                fs::copy(&source, &destination).map_err(|e| e.to_string())?;
+                verify(&destination, &output.sha1, None, MAX_LIB)?;
+                bytes = bytes.saturating_add(fs::metadata(&destination).map_err(|e| e.to_string())?.len());
+                files = files.saturating_add(1);
+            }
+        }
+        if files == 0 {
+            return Err("Forge processor execution declared no cacheable outputs".into());
+        }
+        if fs::symlink_metadata(cache_root).is_ok() {
+            let metadata = fs::symlink_metadata(cache_root).map_err(|e| e.to_string())?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() || is_cache_reparse_point(&metadata) {
+                return Err("refusing to replace non-regular Forge processor cache root".into());
+            }
+            fs::remove_dir_all(cache_root).map_err(|e| e.to_string())?;
+        }
+        fs::rename(&stage, cache_root).map_err(|e| e.to_string())?;
+        Ok((bytes, files))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    result
+}
+
 
 /// Desktop-facing version gate. The Desktop crate intentionally consumes
 /// tl-pack rather than depending directly on tl-loader.
@@ -516,17 +635,66 @@ pub fn prepare_official_windows_1165_with_metrics(
         pack_archive_sha256: archive_sha256.to_owned(),
     };
     let processor_started = std::time::Instant::now();
-    let executed = VerifiedProcessorExecution::run_official_windows_1165(
-        &selection,
-        &installer,
-        &profile_json,
-        &derived,
-        &bindings,
-        &java_sha,
-        explicitly_approved_host_execution,
-        cancelled,
-    )
-    .map_err(|e| format!("official Forge processor execution refused/failed: {e}"))?;
+    let (executed, cache_disposition) = if release.minecraft == "1.20.1" {
+        let cache_key = ForgeProcessorCacheKey {
+            mc_version: release.minecraft.into(),
+            forge_version: release.forge.into(),
+            installer_sha1: release.installer_sha1.into(),
+            processor_graph_digest: FORGE_1201_47410_CLIENT_PROCESSOR_GRAPH_SHA1.into(),
+            java_major: release.java_major(),
+            platform: "windows-x86_64".into(),
+        };
+        let key_bytes = serde_json::to_vec(&cache_key).map_err(|e| e.to_string())?;
+        let key_digest = hex::encode(Sha256::digest(&key_bytes));
+        let cache_root = data_dir.join("cache").join("forge-processor").join(key_digest);
+        let (execution, disposition) = VerifiedProcessorExecution::run_official_windows_1165_with_cache(
+            &selection,
+            &installer,
+            &profile_json,
+            &derived,
+            &bindings,
+            &java_sha,
+            explicitly_approved_host_execution,
+            cancelled,
+            &cache_root,
+            &cache_key,
+        )
+        .map_err(|e| format!("official Forge processor execution refused/failed: {e}"))?;
+        if execution.provenance() == ProcessorExecutionProvenance::FreshProcessorExecution
+            && release.forge == "47.4.10"
+        {
+            // Cache population is opportunistic; a cache write failure must not
+            // invalidate the freshly verified execution or abort import.
+            let _ = populate_processor_cache(execution.request(), &cache_root, operation_id, cancelled);
+        }
+        (execution, Some(disposition))
+    } else {
+        (
+            VerifiedProcessorExecution::run_official_windows_1165(
+                &selection,
+                &installer,
+                &profile_json,
+                &derived,
+                &bindings,
+                &java_sha,
+                explicitly_approved_host_execution,
+                cancelled,
+            )
+            .map_err(|e| format!("official Forge processor execution refused/failed: {e}"))?,
+            None,
+        )
+    };
+    if let Some(disposition) = cache_disposition {
+        metrics.record_processor_cache(
+            disposition == ProcessorCacheDisposition::Hit,
+            disposition == ProcessorCacheDisposition::Invalidated,
+            if executed.provenance() == ProcessorExecutionProvenance::VerifiedCacheRestore {
+                crate::metrics::ProcessorProvenance::VerifiedCacheRestore
+            } else {
+                crate::metrics::ProcessorProvenance::FreshProcessorExecution
+            },
+        );
+    }
     let processor_elapsed = processor_started.elapsed();
     // Source-empty artifacts can only be extracted from this already checksum-
     // pinned installer (or produced with matching official output hash).
