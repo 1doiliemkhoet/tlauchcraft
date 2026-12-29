@@ -275,6 +275,16 @@ fn random_session_token() -> SkinResult<String> {
     Ok(token)
 }
 
+fn constant_time_eq(left: &str, right: &str) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.bytes()
+        .zip(right.bytes())
+        .fold(0u8, |difference, (a, b)| difference | (a ^ b))
+        == 0
+}
+
 fn validate_username(username: &str) -> Result<(), String> {
     if !(3..=16).contains(&username.len())
         || !username
@@ -423,7 +433,12 @@ fn handle_connection(shared: &Arc<Shared>, remote: SocketAddr, stream: &mut TcpS
             let token_valid = shared
                 .token
                 .lock()
-                .map(|token| token.as_deref() == headers.get("x-session-token").map(String::as_str))
+                .map(|token| {
+                    token
+                        .as_deref()
+                        .zip(headers.get("x-session-token").map(String::as_str))
+                        .is_some_and(|(expected, supplied)| constant_time_eq(expected, supplied))
+                })
                 .unwrap_or(false);
             if !token_valid {
                 return Response::empty(401);
@@ -505,7 +520,7 @@ fn handle_connection(shared: &Arc<Shared>, remote: SocketAddr, stream: &mut TcpS
                 Err(SkinServiceError::InvalidInput(_)) => Response::empty(400),
                 Err(SkinServiceError::QuotaExceeded) => Response::empty(413),
                 Err(SkinServiceError::Stopped) => Response::empty(503),
-                Err(_) => Response::empty(413),
+                Err(SkinServiceError::Io(_)) => Response::empty(500),
             }
         }
         ("GET", _) if path.starts_with("/textures/") => {
