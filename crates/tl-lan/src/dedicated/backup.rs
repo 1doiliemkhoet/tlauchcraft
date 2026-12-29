@@ -67,7 +67,12 @@ pub(crate) fn reject_link_chain(path: &Path) -> Result<()> {
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                return Err(DedicatedServerError::Io(format!(
+                    "inspect path component {}: {error}",
+                    ancestor.display()
+                )));
+            },
         }
     }
     Ok(())
@@ -296,8 +301,12 @@ fn backup_world_stopped(paths: &DedicatedServerPaths, backup_name: &str) -> Resu
             "backup root is missing or unsafe".into(),
         ));
     }
-    let world = fs::canonicalize(&paths.world)?;
-    let backup_root = fs::canonicalize(&paths.backups)?;
+    let world = fs::canonicalize(&paths.world).map_err(|error| {
+        DedicatedServerError::Io(format!("canonicalize world {}: {error}", paths.world.display()))
+    })?;
+    let backup_root = fs::canonicalize(&paths.backups).map_err(|error| {
+        DedicatedServerError::Io(format!("canonicalize backup root {}: {error}", paths.backups.display()))
+    })?;
     if backup_root.starts_with(&world) || world.starts_with(&backup_root) {
         return Err(DedicatedServerError::InvalidConfiguration(
             "world and backup roots must be separate trees".into(),
