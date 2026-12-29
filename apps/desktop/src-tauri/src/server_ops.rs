@@ -312,7 +312,7 @@ mod tests {
         assert!(validate_console_input("say hello").is_ok());
         assert!(validate_console_input("").unwrap_err().starts_with("INVALID_COMMAND:"));
         assert!(validate_console_input(&"x".repeat(513)).unwrap_err().starts_with("INVALID_COMMAND:"));
-        assert!(validate_console_input("say\\nstop").unwrap_err().starts_with("INVALID_COMMAND:"));
+        assert!(validate_console_input("say\nstop").unwrap_err().starts_with("INVALID_COMMAND:"));
         assert!(validate_console_input("/stop").unwrap_err().starts_with("STOP_COMMAND_REQUIRES_GRACEFUL_STOP:"));
     }
     #[test]
