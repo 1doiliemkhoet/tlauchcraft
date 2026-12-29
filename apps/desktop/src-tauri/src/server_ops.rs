@@ -105,8 +105,11 @@ fn collect_events(app: AppHandle, state: ServerOpsState, server_id: String, mana
                     ServerEvent::Ready => { let _ = app.emit("server:startup-ready", server_id.clone()); }
                     ServerEvent::Crashed { exit_code } => { let _ = app.emit("server:crashed", serde_json::json!({"server_id":server_id,"exit_code":exit_code})); }
                     ServerEvent::OutOfMemory { line } => { let _ = app.emit("server:oom", serde_json::json!({"server_id":server_id,"line":line})); }
-                    ServerEvent::Stopped { forced, exit_code } | ServerEvent::ForceKilled { exit_code } => {
+                    ServerEvent::Stopped { forced, exit_code } => {
                         let _ = app.emit("server:state-changed", serde_json::json!({"server_id":server_id,"state":"Stopped","forced":forced,"exit_code":exit_code}));
+                    }
+                    ServerEvent::ForceKilled { exit_code } => {
+                        let _ = app.emit("server:state-changed", serde_json::json!({"server_id":server_id,"state":"Stopped","forced":true,"exit_code":exit_code}));
                     }
                 }
             } else {
