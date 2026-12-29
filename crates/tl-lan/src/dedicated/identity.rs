@@ -1,5 +1,6 @@
 use super::{
     error::{DedicatedServerError, Result},
+    instance::DedicatedServerPaths,
     process::DedicatedServerManager,
     safe_fs::path_is_link_or_reparse,
 };
