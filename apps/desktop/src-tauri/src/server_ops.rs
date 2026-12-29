@@ -243,7 +243,9 @@ pub fn server_send_command(state: State<'_, ServerOpsState>, server_id: String, 
 pub fn server_reset_crash(state: State<'_, ServerOpsState>, server_id: String) -> Result<(), String> {
     let manager = manager_for(&state, &server_id)?;
     manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?
-        .acknowledge_crash_as_stopped().map_err(|e| format!("SERVER_RESET: {e}"))
+        .acknowledge_crash_as_stopped().map_err(|e| format!("SERVER_RESET: {e}"))?;
+    if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id, ProcessState::Stopped); }
+    Ok(())
 }
 #[tauri::command]
 pub fn server_get_logs(state: State<'_, ServerOpsState>, server_id: String) -> Result<Vec<ServerLog>, String> {
