@@ -163,9 +163,8 @@ pub struct ForgeProcessorCacheKey {
     pub platform: String,
 }
 
-/// SHA-1 of the canonical, key-sorted official Forge 1.20.1 client processor
-/// graph from the audited 47.4.10 installer, with Forge patch version normalized.
-pub const FORGE_1201_CLIENT_PROCESSOR_GRAPH_SHA1: &str = "999855b7e3093ca5dbf841d2ff77e1db3af1cf32";
+/// SHA-1 of the canonical, key-sorted official Forge 1.20.1-47.4.10 client processor graph.
+pub const FORGE_1201_47410_CLIENT_PROCESSOR_GRAPH_SHA1: &str = "999855b7e3093ca5dbf841d2ff77e1db3af1cf32";
 
 /// Opaque in-process evidence from the approved processor runner only.
 /// A deserialized ProcessorRunReport (including successful-looking JSON) is
@@ -292,25 +291,35 @@ impl VerifiedProcessorExecution {
         })
     }
 
-    /// Reconstitute opaque verified evidence from an immutable Forge 1.20.1
-    /// cache. No Java process is launched. Every declared output JAR is
-    /// checked against the release-pinned SHA-1 and every intermediate is
-    /// re-hashed for diagnostic evidence before the object can be constructed.
+    /// Reconstitute opaque verified evidence from an immutable Forge 1.20.1-47.4.10
+    /// cache. 47.4.0 is deliberately unsupported until its cache graph and all
+    /// output JAR SHA-1 pins are independently audited. No Java process is launched.
     pub fn restore_verified_processor_execution_from_cache(
         request: &ProcessorRunRequest,
         cache_root: &Path,
         key: &ForgeProcessorCacheKey,
     ) -> Result<Self, LoaderError> {
+        if key.mc_version == "1.20.1" && key.forge_version == "47.4.0" {
+            return Err(LoaderError::UnsupportedReleaseForCacheRestore {
+                minecraft: key.mc_version.clone(),
+                forge: key.forge_version.clone(),
+            });
+        }
+        if key.mc_version != "1.20.1" || key.forge_version != "47.4.10" {
+            return Err(LoaderError::UnsupportedReleaseForCacheRestore {
+                minecraft: key.mc_version.clone(),
+                forge: key.forge_version.clone(),
+            });
+        }
         let release =
             crate::forge_family::reviewed_forge_release(&key.mc_version, &key.forge_version)?;
-        if key.mc_version != "1.20.1"
-            || key.java_major != release.java_major()
+        if key.java_major != release.java_major()
             || key.platform != "windows-x86_64"
             || !cfg!(all(windows, target_arch = "x86_64"))
             || !key
                 .installer_sha1
                 .eq_ignore_ascii_case(release.installer_sha1)
-            || key.processor_graph_digest != FORGE_1201_CLIENT_PROCESSOR_GRAPH_SHA1
+            || key.processor_graph_digest != FORGE_1201_47410_CLIENT_PROCESSOR_GRAPH_SHA1
         {
             return Err(LoaderError::InvalidMetadata(
                 "Forge cache key does not match the exact reviewed release/runtime tuple".into(),
@@ -1474,6 +1483,29 @@ mod tests {
             crate::loader_runtime::RuntimeState::ProcessorsVerified
         );
         assert!(!receipt.instance_ready);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn forge_4740_cache_restore_returns_unsupported_release_error() {
+        let root = scratch();
+        fs::create_dir(&root).unwrap();
+        let request = cache_test_request(&root, &[]);
+        let key = cache_test_key("47.4.0");
+        let error =
+            VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
+                &request, &root, &key
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            LoaderError::UnsupportedReleaseForCacheRestore {
+                ref minecraft,
+                ref forge
+            } if minecraft == "1.20.1" && forge == "47.4.0"
+        ));
+        assert!(error.to_string().contains("UnsupportedReleaseForCacheRestore"));
         fs::remove_dir_all(root).unwrap();
     }
 
