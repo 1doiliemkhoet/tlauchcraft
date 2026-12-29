@@ -78,6 +78,7 @@ struct Registry {
 }
 struct Shared {
     token: Mutex<Option<String>>,
+    stop: Arc<AtomicBool>,
     bind_ip: Ipv4Addr,
     root: String,
     host_username: String,
@@ -175,8 +176,10 @@ fn start_session_inner(config: SessionConfig, allow_loopback: bool) -> SkinResul
     let storage_dir =
         std::env::temp_dir().join(format!("tl-lan-skins-{}", random_session_token()?));
     fs::create_dir_all(&storage_dir)?;
+    let stop = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(Shared {
         token: Mutex::new(Some(token.clone())),
+        stop: Arc::clone(&stop),
         bind_ip: config.bind_ip,
         root: root.clone(),
         host_username: config.host_username.clone(),
@@ -191,7 +194,6 @@ fn start_session_inner(config: SessionConfig, allow_loopback: bool) -> SkinResul
         }),
         storage_dir,
     });
-    let stop = Arc::new(AtomicBool::new(false));
     let thread_shared = Arc::clone(&shared);
     let thread_stop = Arc::clone(&stop);
     let worker = thread::Builder::new()
