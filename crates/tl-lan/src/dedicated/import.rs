@@ -4,11 +4,11 @@ use super::{
 };
 use std::{
     fs,
-    path::{Path, PathBuf},
     io::{BufRead, BufReader, Read},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
-    thread,
     sync::atomic::{AtomicU64, Ordering},
+    thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -131,31 +131,61 @@ try {
 }
 "#;
 
-fn extract_archive<F: Fn(ImportProgress)>(archive: &Path, destination: &Path, on_progress: &F) -> Result<()> {
-    let shell = if cfg!(windows) { "powershell.exe" } else { "pwsh" };
+fn extract_archive<F: Fn(ImportProgress)>(
+    archive: &Path,
+    destination: &Path,
+    on_progress: &F,
+) -> Result<()> {
+    let shell = if cfg!(windows) {
+        "powershell.exe"
+    } else {
+        "pwsh"
+    };
     let mut child = Command::new(shell)
-        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", POWERSHELL_EXTRACTOR])
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            POWERSHELL_EXTRACTOR,
+        ])
         .env("TL_SERVER_PACK_ZIP", archive)
         .env("TL_SERVER_PACK_DEST", destination)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| DedicatedServerError::InvalidServerPack(format!("cannot start safe ZIP extractor: {error}")))?;
-    let stderr = child.stderr.take().ok_or_else(|| DedicatedServerError::InvalidServerPack("ZIP extractor stderr unavailable".into()))?;
+        .map_err(|error| {
+            DedicatedServerError::InvalidServerPack(format!(
+                "cannot start safe ZIP extractor: {error}"
+            ))
+        })?;
+    let stderr = child.stderr.take().ok_or_else(|| {
+        DedicatedServerError::InvalidServerPack("ZIP extractor stderr unavailable".into())
+    })?;
     let stderr_reader = thread::spawn(move || {
         let mut output = String::new();
         let _ = BufReader::new(stderr).read_to_string(&mut output);
         output
     });
-    let stdout = child.stdout.take().ok_or_else(|| DedicatedServerError::InvalidServerPack("ZIP extractor stdout unavailable".into()))?;
+    let stdout = child.stdout.take().ok_or_else(|| {
+        DedicatedServerError::InvalidServerPack("ZIP extractor stdout unavailable".into())
+    })?;
     let mut stdout_text = String::new();
     for line in BufReader::new(stdout).lines() {
-        let line = line.map_err(|error| DedicatedServerError::InvalidServerPack(error.to_string()))?;
+        let line =
+            line.map_err(|error| DedicatedServerError::InvalidServerPack(error.to_string()))?;
         if let Some(progress) = line.strip_prefix("TL_IMPORT_PROGRESS\t") {
             let values: Vec<_> = progress.split('\t').collect();
             if values.len() == 3 {
-                if let (Ok(entries_processed), Ok(total_entries), Ok(bytes_extracted)) = (values[0].parse(), values[1].parse(), values[2].parse()) {
-                    on_progress(ImportProgress { stage: "extracting".into(), entries_processed, total_entries, bytes_extracted });
+                if let (Ok(entries_processed), Ok(total_entries), Ok(bytes_extracted)) =
+                    (values[0].parse(), values[1].parse(), values[2].parse())
+                {
+                    on_progress(ImportProgress {
+                        stage: "extracting".into(),
+                        entries_processed,
+                        total_entries,
+                        bytes_extracted,
+                    });
                 }
             }
         } else if !line.is_empty() {
@@ -163,14 +193,20 @@ fn extract_archive<F: Fn(ImportProgress)>(archive: &Path, destination: &Path, on
             stdout_text.push('\n');
         }
     }
-    let status = child.wait().map_err(|error| DedicatedServerError::InvalidServerPack(error.to_string()))?;
+    let status = child
+        .wait()
+        .map_err(|error| DedicatedServerError::InvalidServerPack(error.to_string()))?;
     let stderr_text = stderr_reader.join().unwrap_or_default();
     if !status.success() {
         let message = format!("{stderr_text}{stdout_text}");
         if message.contains("UNSAFE_ARCHIVE_ENTRY:") {
-            return Err(DedicatedServerError::UnsafeArchiveEntry(message.trim().into()));
+            return Err(DedicatedServerError::UnsafeArchiveEntry(
+                message.trim().into(),
+            ));
         }
-        return Err(DedicatedServerError::InvalidServerPack(message.trim().into()));
+        return Err(DedicatedServerError::InvalidServerPack(
+            message.trim().into(),
+        ));
     }
     Ok(())
 }
@@ -220,7 +256,11 @@ pub fn import_server_pack(instance_root: &Path, archive: &Path) -> Result<PathBu
     import_server_pack_with_progress(instance_root, archive, |_| {})
 }
 
-pub fn import_server_pack_with_progress<F>(instance_root: &Path, archive: &Path, on_progress: F) -> Result<PathBuf>
+pub fn import_server_pack_with_progress<F>(
+    instance_root: &Path,
+    archive: &Path,
+    on_progress: F,
+) -> Result<PathBuf>
 where
     F: Fn(ImportProgress),
 {
@@ -252,11 +292,26 @@ where
     fs::create_dir(&staging_root)?;
     let result = (|| -> Result<()> {
         fs::create_dir(&staging_pack)?;
-        on_progress(ImportProgress { stage: "extracting".into(), entries_processed: 0, total_entries: 0, bytes_extracted: 0 });
+        on_progress(ImportProgress {
+            stage: "extracting".into(),
+            entries_processed: 0,
+            total_entries: 0,
+            bytes_extracted: 0,
+        });
         extract_archive(&archive, &staging_pack, &on_progress)?;
-        on_progress(ImportProgress { stage: "validating".into(), entries_processed: 0, total_entries: 0, bytes_extracted: 0 });
+        on_progress(ImportProgress {
+            stage: "validating".into(),
+            entries_processed: 0,
+            total_entries: 0,
+            bytes_extracted: 0,
+        });
         verify_extracted_tree(&staging_pack)?;
-        on_progress(ImportProgress { stage: "publishing".into(), entries_processed: 0, total_entries: 0, bytes_extracted: 0 });
+        on_progress(ImportProgress {
+            stage: "publishing".into(),
+            entries_processed: 0,
+            total_entries: 0,
+            bytes_extracted: 0,
+        });
         if target.exists() {
             fs::rename(&target, &rollback)?;
         }
@@ -276,7 +331,12 @@ where
         let _ = fs::rename(&rollback, &target);
     }
     result?;
-    on_progress(ImportProgress { stage: "completed".into(), entries_processed: 0, total_entries: 0, bytes_extracted: 0 });
+    on_progress(ImportProgress {
+        stage: "completed".into(),
+        entries_processed: 0,
+        total_entries: 0,
+        bytes_extracted: 0,
+    });
     Ok(target)
 }
 
@@ -498,8 +558,12 @@ mod tests {
         fs::create_dir(tmp.path().join("server-pack")).unwrap();
         let zip = fixture(tmp.path(), "mods/test.jar", 0);
         let mut updates = Vec::new();
-        import_server_pack_with_progress(tmp.path(), &zip, |progress| updates.push(progress)).unwrap();
-        assert!(updates.iter().any(|item| item.stage == "extracting" && item.entries_processed == 1 && item.total_entries == 1 && item.bytes_extracted > 0));
+        import_server_pack_with_progress(tmp.path(), &zip, |progress| updates.push(progress))
+            .unwrap();
+        assert!(updates.iter().any(|item| item.stage == "extracting"
+            && item.entries_processed == 1
+            && item.total_entries == 1
+            && item.bytes_extracted > 0));
         assert!(updates.iter().any(|item| item.stage == "validating"));
         assert!(updates.iter().any(|item| item.stage == "publishing"));
         assert!(updates.iter().any(|item| item.stage == "completed"));
