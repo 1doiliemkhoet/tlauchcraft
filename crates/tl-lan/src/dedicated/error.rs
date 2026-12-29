@@ -10,6 +10,11 @@ pub enum DedicatedServerError {
     UnsafeNetworkBind(String),
     InvalidConfiguration(String),
     InstanceExists(String),
+    PlayerUuidConflict(String),
+    BackupWorldBusy,
+    BackupDestinationExists(String),
+    BackupCorrupt(String),
+    WorldRestoreConflict(String),
     Io(String),
 }
 
@@ -24,6 +29,11 @@ impl DedicatedServerError {
             Self::UnsafeNetworkBind(_) => "UNSAFE_NETWORK_BIND",
             Self::InvalidConfiguration(_) => "INVALID_SERVER_CONFIGURATION",
             Self::InstanceExists(_) => "INSTANCE_EXISTS",
+            Self::PlayerUuidConflict(_) => "PLAYER_UUID_CONFLICT",
+            Self::BackupWorldBusy => "BACKUP_WORLD_BUSY",
+            Self::BackupDestinationExists(_) => "BACKUP_DESTINATION_EXISTS",
+            Self::BackupCorrupt(_) => "BACKUP_CORRUPT",
+            Self::WorldRestoreConflict(_) => "WORLD_RESTORE_CONFLICT",
             Self::Io(_) => "IO_ERROR",
         }
     }
@@ -45,6 +55,13 @@ impl fmt::Display for DedicatedServerError {
             Self::UnsafeNetworkBind(v) => write!(f, "unsafe network bind: {v}"),
             Self::InvalidConfiguration(v) => write!(f, "invalid server configuration: {v}"),
             Self::InstanceExists(v) => write!(f, "dedicated server instance already exists: {v}"),
+            Self::PlayerUuidConflict(v) => write!(f, "player UUID destination already exists: {v}"),
+            Self::BackupWorldBusy => {
+                f.write_str("backup requires the dedicated server to be stopped")
+            }
+            Self::BackupDestinationExists(v) => write!(f, "backup destination already exists: {v}"),
+            Self::BackupCorrupt(v) => write!(f, "backup verification failed: {v}"),
+            Self::WorldRestoreConflict(v) => write!(f, "world restore destination conflict: {v}"),
             Self::Io(v) => write!(f, "dedicated server I/O error: {v}"),
         }
     }
