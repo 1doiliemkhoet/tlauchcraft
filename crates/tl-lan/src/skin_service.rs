@@ -698,15 +698,28 @@ mod tests {
         headers: &[(&str, String)],
         body: &[u8],
     ) -> (u16, String, Vec<u8>) {
+        request_with_length(root, method, path, headers, body.len(), body)
+    }
+
+    fn request_with_length(
+        root: &str,
+        method: &str,
+        path: &str,
+        headers: &[(&str, String)],
+        content_length: usize,
+        body: &[u8],
+    ) -> (u16, String, Vec<u8>) {
         let address = root.trim_start_matches("http://").trim_end_matches('/');
         let mut stream = TcpStream::connect(address).unwrap();
-        let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
+        let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Length: {content_length}\r\nConnection: close\r\n");
         for (key, value) in headers {
             raw.push_str(&format!("{key}: {value}\r\n"));
         }
         raw.push_str("\r\n");
         stream.write_all(raw.as_bytes()).unwrap();
-        let _ = stream.write_all(body);
+        if !body.is_empty() {
+            let _ = stream.write_all(body);
+        }
         let mut response = Vec::new();
         stream.read_to_end(&mut response).unwrap();
         let split = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
@@ -942,13 +955,13 @@ mod tests {
         );
         assert_eq!(peer_quota, 413);
 
-        let oversized = vec![0u8; MAX_PNG + 1];
-        let (too_large, _, _) = request(
+        let (too_large, _, _) = request_with_length(
             &credentials.skin_service_root,
             "POST",
             "/api/v1/skins",
             &upload_headers,
-            &oversized,
+            MAX_PNG + 1,
+            &[],
         );
         assert_eq!(too_large, 413);
         session.stop_session();
