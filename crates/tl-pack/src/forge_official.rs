@@ -120,6 +120,7 @@ fn populate_processor_cache(
         return Err("Forge processor cache staging path already exists".into());
     }
     fs::create_dir(&stage).map_err(|e| e.to_string())?;
+    reject_cache_reparse_ancestors(&stage)?;
     let result = (|| {
         let mut bytes = 0_u64;
         let mut files = 0_u64;
@@ -130,12 +131,12 @@ fn populate_processor_cache(
                 }
                 let relative = crate::safe_path(&output.relative_path).map_err(|e| e.to_string())?;
                 let source = request.stage_root.join(&relative);
-                no_symlink(&source)?;
+                reject_cache_reparse_ancestors(&source)?;
                 verify(&source, &output.sha1, None, MAX_LIB)?;
                 let destination = stage.join(&relative);
                 let destination_parent = destination.parent().ok_or("invalid cache output parent")?;
                 fs::create_dir_all(destination_parent).map_err(|e| e.to_string())?;
-                no_symlink(destination_parent)?;
+                reject_cache_reparse_ancestors(destination_parent)?;
                 fs::copy(&source, &destination).map_err(|e| e.to_string())?;
                 verify(&destination, &output.sha1, None, MAX_LIB)?;
                 bytes = bytes.saturating_add(fs::metadata(&destination).map_err(|e| e.to_string())?.len());
