@@ -264,7 +264,7 @@ impl DedicatedServerManager {
             return Err(ProcessError::InvalidState(inner.state));
         }
         let stdin = inner.stdin.as_mut().ok_or(ProcessError::NotRunning)?;
-        stdin.write_all(command.as_bytes()).and_then(|_| stdin.write_all(b"\\n")).and_then(|_| stdin.flush()).map_err(|error| ProcessError::Io(error.to_string()))
+        stdin.write_all(command.as_bytes()).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush()).map_err(|error| ProcessError::Io(error.to_string()))
     }
 
     /// Sends `stop\n`; default timeout is 120 seconds, then the process is force-killed.
