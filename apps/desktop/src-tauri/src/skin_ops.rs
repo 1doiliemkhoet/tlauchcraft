@@ -162,7 +162,7 @@ pub fn lan_skin_start_session(
     if let Some(selection)=library.selection(profile_uuid,None) {
         let png=library.export_png(selection.skin_id).map_err(|e|e.to_string())?;
         let model=match selection.model { Model::Classic=>LanSkinModel::Classic, Model::Slim=>LanSkinModel::Slim };
-        skin_service::register_host_skin(&session,model,&png)
+        session.register_host_skin(model,&png)
             .map_err(|e|format!("Unable to register host skin: {e:?}"))?;
     }
     let response=LanSkinHostSession{
@@ -198,7 +198,7 @@ pub fn shutdown_lan_skin(state: &LanSkinState) {
     if let Ok(mut host)=state.host.lock() {
         if let Some(active)=host.take() {
             profile_ids.insert(active.profile_id);
-            skin_service::stop_session(&active.session);
+            active.session.stop_session();
         }
     }
     if let Ok(mut guests)=state.guests.lock() {
