@@ -70,7 +70,11 @@ export function lanSkinConfiguredLabel(active: boolean): string {
   return active ? 'LAN Skin Configured (Unverified in-game)' : 'LAN Skin inactive';
 }
 export function redactLanSkinSecrets(message: string, secrets: Array<string | null | undefined>): string {
-  return secrets.reduce((value, secret) => secret ? value.split(secret).join('[REDACTED]') : value, message);
+  let redacted = message;
+  for (const secret of secrets) {
+    if (secret) redacted = redacted.split(secret).join('[REDACTED]');
+  }
+  return redacted;
 }
 export function lanSkinHttpError(status: number): string {
   const known: Record<number,string> = {
