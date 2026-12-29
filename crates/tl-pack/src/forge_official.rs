@@ -52,9 +52,14 @@ fn acquire_processor_cache_lock(
         }
         match OpenOptions::new().write(true).create_new(true).open(path) {
             Ok(mut file) => {
-                writeln!(file, "pid={}", std::process::id()).map_err(|e| e.to_string())?;
-                file.sync_all().map_err(|e| e.to_string())?;
-                return Ok(ProcessorCacheLock { path: path.to_path_buf() });
+                let lock = ProcessorCacheLock { path: path.to_path_buf() };
+                if let Err(error) = writeln!(file, "pid={}", std::process::id())
+                    .and_then(|_| file.sync_all())
+                {
+                    drop(lock);
+                    return Err(format!("Forge processor cache lock write: {error}"));
+                }
+                return Ok(lock);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 if started.elapsed() > Duration::from_secs(60) {
