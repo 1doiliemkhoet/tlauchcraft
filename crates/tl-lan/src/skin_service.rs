@@ -172,7 +172,8 @@ fn start_session_inner(config: SessionConfig, allow_loopback: bool) -> SkinResul
     let address = listener.local_addr()?;
     let root = format!("http://{}:{}/", address.ip(), address.port());
     let token = random_session_token()?;
-    let storage_dir = std::env::temp_dir().join(format!("tl-lan-skins-{}", random_session_token()?));
+    let storage_dir =
+        std::env::temp_dir().join(format!("tl-lan-skins-{}", random_session_token()?));
     fs::create_dir_all(&storage_dir)?;
     let shared = Arc::new(Shared {
         token: Mutex::new(Some(token.clone())),
@@ -443,23 +444,58 @@ fn handle_connection(shared: &Arc<Shared>, remote: SocketAddr, stream: &mut TcpS
             if !token_valid {
                 return Response::empty(401);
             }
-            let request: JoinRequest = match serde_json::from_slice(&body) { Ok(v) => v, Err(_) => return Response::empty(400) };
-            if request.profile_id.trim().is_empty() || request.profile_id.len() > 128
-                || validate_username(&request.offline_username).is_err() { return Response::empty(400); }
-            if shared.stop.load(Ordering::SeqCst) { return Response::empty(503); }
-            let mut registry = match shared.registry.lock() { Ok(v) => v, Err(_) => return Response::empty(503) };
-            if request.offline_username.eq_ignore_ascii_case(&shared.host_username)
-                || registry.usernames.contains_key(&request.offline_username.to_ascii_lowercase()) {
+            let request: JoinRequest = match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(_) => return Response::empty(400),
+            };
+            if request.profile_id.trim().is_empty()
+                || request.profile_id.len() > 128
+                || validate_username(&request.offline_username).is_err()
+            {
+                return Response::empty(400);
+            }
+            if shared.stop.load(Ordering::SeqCst) {
+                return Response::empty(503);
+            }
+            let mut registry = match shared.registry.lock() {
+                Ok(v) => v,
+                Err(_) => return Response::empty(503),
+            };
+            if request
+                .offline_username
+                .eq_ignore_ascii_case(&shared.host_username)
+                || registry
+                    .usernames
+                    .contains_key(&request.offline_username.to_ascii_lowercase())
+            {
                 return Response::empty(409);
             }
-            if registry.peers.len() >= MAX_PEERS { return Response::empty(413); }
+            if registry.peers.len() >= MAX_PEERS {
+                return Response::empty(413);
+            }
             let peer_id = match random_session_token() {
                 Ok(peer_id) => peer_id,
                 Err(_) => return Response::empty(503),
             };
-            registry.usernames.insert(request.offline_username.to_ascii_lowercase(), peer_id.clone());
-            registry.peers.insert(peer_id.clone(), Peer { username: request.offline_username, remote_ip });
-            Response::json(201, serde_json::to_value(JoinResponse { peer_id, skin_service_root: shared.root.clone() }).unwrap())
+            registry.usernames.insert(
+                request.offline_username.to_ascii_lowercase(),
+                peer_id.clone(),
+            );
+            registry.peers.insert(
+                peer_id.clone(),
+                Peer {
+                    username: request.offline_username,
+                    remote_ip,
+                },
+            );
+            Response::json(
+                201,
+                serde_json::to_value(JoinResponse {
+                    peer_id,
+                    skin_service_root: shared.root.clone(),
+                })
+                .unwrap(),
+            )
         }
         ("POST", "/api/v1/skins") => {
             let token_valid = shared
