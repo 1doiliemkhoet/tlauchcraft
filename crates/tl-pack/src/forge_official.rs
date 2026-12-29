@@ -154,6 +154,7 @@ fn network_client() -> Result<Client, String> {
 /// Downloads only an exact canonical URL whose digest came from the pinned
 /// installer/official Mojang metadata. Never follows redirects, never overwrites
 /// an invalid existing cache artifact.
+#[allow(clippy::too_many_arguments)]
 fn fetch_verified(
     client: &Client,
     target: &Path,
