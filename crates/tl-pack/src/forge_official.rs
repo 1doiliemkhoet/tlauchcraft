@@ -77,6 +77,17 @@ fn is_cache_reparse_point(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 
+fn reject_cache_reparse_ancestors(path: &Path) -> Result<(), String> {
+    for ancestor in path.ancestors() {
+        if let Ok(metadata) = fs::symlink_metadata(ancestor) {
+            if metadata.file_type().is_symlink() || is_cache_reparse_point(&metadata) {
+                return Err(format!("Forge processor cache path contains a symlink/reparse point: {}", ancestor.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Populate only from an already sealed execution request. The staging directory
 /// is private and renamed atomically while holding a process-wide file lock.
 fn populate_processor_cache(
@@ -86,8 +97,9 @@ fn populate_processor_cache(
     cancelled: &AtomicBool,
 ) -> Result<(u64, u64), String> {
     let parent = cache_root.parent().ok_or("invalid Forge processor cache parent")?;
+    reject_cache_reparse_ancestors(parent)?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    no_symlink(parent)?;
+    reject_cache_reparse_ancestors(parent)?;
     let lock_path = cache_root.with_extension("lock");
     let _lock = acquire_processor_cache_lock(&lock_path, cancelled)?;
     if cancelled.load(Ordering::SeqCst) {
@@ -603,7 +615,7 @@ pub fn prepare_official_windows_1165_with_metrics(
     ] {
         data.insert(key.into(), BoundValue::Staged(rel.into()));
     }
-    if release.minecraft == "1.20.1" {
+    if release.minecraft == "1.20.1" && cfg!(target_arch = "x86_64") {
         for (key, relative) in [
             ("MOJMAPS", "generated/mojmaps.txt"),
             ("MERGED_MAPPINGS", "generated/merged-mappings.txt"),
