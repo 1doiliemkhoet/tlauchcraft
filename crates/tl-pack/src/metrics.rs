@@ -99,11 +99,7 @@ mod tests {
         assert_eq!(cache.cache_misses, 1);
         assert_eq!(metrics.total_bytes, 150);
         assert_eq!(metrics.total_files, 3);
-        metrics.record_processor_cache(
-            false,
-            true,
-            ProcessorProvenance::FreshProcessorExecution,
-        );
+        metrics.record_processor_cache(false, true, ProcessorProvenance::FreshProcessorExecution);
         let processor = &metrics.phases[&ImportPhase::ForgeProcessor];
         assert_eq!(processor.cache_misses, 2);
         assert_eq!(processor.cache_invalidated, 1);
@@ -111,11 +107,7 @@ mod tests {
             processor.processor_provenance,
             Some(ProcessorProvenance::FreshProcessorExecution)
         );
-        metrics.record_processor_cache(
-            true,
-            false,
-            ProcessorProvenance::VerifiedCacheRestore,
-        );
+        metrics.record_processor_cache(true, false, ProcessorProvenance::VerifiedCacheRestore);
         assert_eq!(
             metrics.phases[&ImportPhase::ForgeProcessor].processor_provenance,
             Some(ProcessorProvenance::VerifiedCacheRestore)
