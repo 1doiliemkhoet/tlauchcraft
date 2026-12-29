@@ -202,10 +202,16 @@ export default function App() {
       const path = await open({ multiple: false, filters: [{ name: 'Provider-authenticated mod', extensions: ['jar'] }] });
       if (typeof path !== 'string') return;
       await run('Verify manual restricted mod', async () => {
-        const verified = await operations.importRestrictedPackMod(
+        const result = await operations.importRestrictedPackMod(
           caps, packArchivePath, packOperationId, projectId, fileId, path
         );
-        setPackManualImports(current => [...current, verified]);
+        setPackManualImports(current => [...current, result.installed]);
+        setPackStaging(current => current ? {
+          ...current,
+          installed: [...current.installed, result.installed],
+          blocked_mods: result.blocked_mods,
+          blocked: current.blocked.filter(line => !line.startsWith(`${projectId}:${fileId} `)),
+        } : current);
         setPackReceipt(null);
         log(`SHA-1 matched official CurseForge file ${projectId}/${fileId}; staged only, not READY.`);
       });
@@ -526,10 +532,26 @@ export default function App() {
             <Notice>Instance READY: NO. Existing Vanilla worlds are unchanged.</Notice>
             {packStaging.blocked.map((message, index) => <Notice key={index}>{message}</Notice>)}
             {packStaging.failures.map((message, index) => <Notice key={'failed-'+index}>{message}</Notice>)}
-            {packResolution?.files.filter(file => file.availability !== 'available').map(file => <div className="item" key={file.project_id+'-'+file.file_id}>
-              <span>{file.project_id}/{file.file_id}: {file.reason}</span>
-              <button disabled={busy || !file.sha1 || !file.expected_size || packManualImports.some(m => m.project_id===file.project_id && m.file_id===file.file_id)} onClick={() => importManualMod(file.project_id, file.file_id)}>Select and verify local JAR</button>
+            {packStaging.blocked_mods.map(mod => <div className="item" key={mod.project_id+'-'+mod.file_id}>
+              <div>
+                <strong>{mod.file_name ?? `CurseForge mod ${mod.project_id}`}</strong>
+                <span>Project {mod.project_id} · File {mod.file_id} · {mod.required ? 'Required' : 'Optional'}</span>
+                <span>Status: {mod.availability}</span>
+                <span>{mod.reason}</span>
+                {mod.project_page_url && <a href={mod.project_page_url} target="_blank" rel="noreferrer">Open official CurseForge page</a>}
+                {mod.availability === 'metadata_denied_403' && <Notice>Fail-closed: CurseForge API denied file metadata (HTTP 403). The JAR cannot be safely verified, so manual import is disabled.</Notice>}
+              </div>
+              {mod.availability === 'needs_manual_download' && <button disabled={busy || !mod.can_manual_import} onClick={() => importManualMod(mod.project_id, mod.file_id)}>Import JAR</button>}
             </div>)}
+            {packManualImports.length > 0 && <div className="panel">
+              <h4>Manually imported and verified JARs</h4>
+              {packManualImports.map(mod => <div className="item" key={mod.project_id+'-'+mod.file_id}>
+                <strong>{mod.relative_path.split('/').pop()}</strong>
+                <span>Project {mod.project_id} · File {mod.file_id}</span>
+                <span>Status: VERIFIED — matched official CurseForge SHA-1</span>
+                <span className="mono">SHA-256 {mod.actual_sha256}</span>
+              </div>)}
+            </div>}
           </div>}
         </div>}{!caps.features.pack_inspection && <Unavailable feature="pack_inspection"/>}{!caps.features.modpacks && <Notice>Full modpack installation and Play still require trusted Forge execution, instance audit and atomic publication.</Notice>}</div>}
         {page === 'skins' && <div className="panel">

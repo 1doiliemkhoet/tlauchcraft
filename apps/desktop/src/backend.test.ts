@@ -104,6 +104,27 @@ describe('installed CurseForge profile import', () => {
     });
   });
 });
+
+describe('incremental restricted CurseForge mod import', () => {
+  it('calls the incremental Tauri command and receives remaining blocked mods', async () => {
+    const response = { installed: { project_id: 101, file_id: 202, relative_path: 'mods/example.jar', actual_sha256: 'a'.repeat(64), bytes: 128 }, blocked_mods: [] };
+    mockedInvoke.mockResolvedValue(response);
+    await expect(operations.importRestrictedPackMod(
+      withFeature('pack_inspection'), 'C:/pack.zip', 'pack-operation-123', 101, 202, 'C:/Downloads/example.jar'
+    )).resolves.toEqual(response);
+    expect(mockedInvoke).toHaveBeenCalledWith('pack_import_restricted_incremental', {
+      archivePath: 'C:/pack.zip', operationId: 'pack-operation-123', projectId: 101, fileId: 202,
+      localPath: 'C:/Downloads/example.jar'
+    });
+  });
+  it('refuses incremental import without pack inspection capability', async () => {
+    await expect(operations.importRestrictedPackMod(
+      EMPTY_CAPABILITIES, 'C:/pack.zip', 'pack-operation-123', 101, 202, 'C:/Downloads/example.jar'
+    )).rejects.toThrow(BackendUnavailable);
+    expect(mockedInvoke).not.toHaveBeenCalled();
+  });
+});
+
 describe('Windows Java 8 runtime discovery transport', () => {
   it('asks backend for a verified local Java 8 runtime, never a guessed path', async () => {
     const found = {path: 'C:/Program Files/Java/jre1.8.0_441/bin/java.exe', major: 8, source: 'Installed Java'};
