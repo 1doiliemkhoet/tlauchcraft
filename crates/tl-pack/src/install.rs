@@ -134,7 +134,11 @@ fn copy_verify<R: Read>(
         }
     }
     out.sync_all().map_err(|_| "disk flush failed")?;
-    Ok((format!("{:x}", sha256.finalize()), total, hash_time.as_micros()))
+    Ok((
+        format!("{:x}", sha256.finalize()),
+        total,
+        hash_time.as_micros(),
+    ))
 }
 
 /// Construct a completely anonymous CDN request. The key is deliberately
@@ -267,13 +271,16 @@ fn download_file(
                 let _ = fs::remove_file(&part);
                 "atomic mod rename failed"
             })?;
-            Ok((InstalledMod {
-                project_id: entry.project_id,
-                file_id: entry.file_id,
-                relative_path,
-                actual_sha256,
-                bytes,
-            }, hash_time_us))
+            Ok((
+                InstalledMod {
+                    project_id: entry.project_id,
+                    file_id: entry.file_id,
+                    relative_path,
+                    actual_sha256,
+                    bytes,
+                },
+                hash_time_us,
+            ))
         }
         Err(err) => {
             let _ = fs::remove_file(&part);
@@ -350,7 +357,12 @@ pub fn stage_curseforge_downloads(
 ) -> Result<StageReport, PackError> {
     let mut metrics = crate::metrics::ImportMetrics::default();
     stage_curseforge_downloads_with_metrics(
-        archive, metadata, resolved, new_staging, cancelled, &mut metrics,
+        archive,
+        metadata,
+        resolved,
+        new_staging,
+        cancelled,
+        &mut metrics,
     )
 }
 
@@ -512,7 +524,7 @@ pub fn stage_curseforge_downloads_with_metrics(
             Ok((item, hash_us)) => {
                 hash_time_us = hash_time_us.saturating_add(hash_us);
                 installed.push(item);
-            },
+            }
             Err(error) if error == "cancelled" => was_cancelled = true,
             Err(error) => failures.push(format!("{}:{} {error}", file.project_id, file.file_id)),
         }
