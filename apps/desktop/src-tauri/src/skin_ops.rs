@@ -302,6 +302,19 @@ pub fn lan_skin_join_and_upload(
     })
 }
 
+/// Keep an existing managed Forge config synchronized even when the pinned provider
+/// artifact is absent. This guarantees Singleplayer/LAN-off strips stale LAN roots.
+pub fn sync_launch_config(profile:&OfflineProfile,instance:&GameInstance,dir:&Path,lan_root:Option<&str>)->Result<(),String>{
+    let config=dir.join("CustomSkinLoader").join("CustomSkinLoader.json");
+    if !config.is_file() { return Ok(()); }
+    let _guard=SKIN_LOCK.lock().map_err(|_|"Skin lock unavailable")?;
+    let library=open_library()?;
+    let model=library.selection(profile.id,Some(instance.id))
+        .or_else(||library.selection(profile.id,None))
+        .map(|selection|selection.model).unwrap_or(Model::Classic);
+    configure_forge(dir,&model,lan_root).map_err(|e|e.to_string())
+}
+
 /// Prepare the local provider and optionally append the active LAN source.
 /// None is an explicit LAN-off path that removes stale TLaunchCraftLAN config.
 pub fn prepare(
