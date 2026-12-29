@@ -162,14 +162,17 @@ fn fetch_verified(
     size: Option<u64>,
     limit: u64,
     cancelled: &AtomicBool,
+    metrics: &mut crate::metrics::ImportMetrics,
 ) -> Result<(), String> {
     if cancelled.load(Ordering::SeqCst) {
         return Err("official Forge install cancelled".into());
     }
     no_symlink(target)?;
     if fs::symlink_metadata(target).is_ok() {
+        metrics.record_cache(crate::metrics::ImportPhase::Download, true);
         return verify(target, sha1, size, limit);
     }
+    metrics.record_cache(crate::metrics::ImportPhase::Download, false);
     if !url.starts_with("https://maven.minecraftforge.net/")
         && !url.starts_with("https://repo.maven.apache.org/maven2/")
         && !url.starts_with("https://libraries.minecraft.net/")
@@ -294,6 +297,28 @@ pub fn prepare_official_windows_1165(
     explicitly_approved_host_execution: bool,
     cancelled: &AtomicBool,
 ) -> Result<PreparedOfficialForge, String> {
+    let mut metrics = crate::metrics::ImportMetrics::default();
+    prepare_official_windows_1165_with_metrics(
+        archive_sha256, selected_minecraft, selected_forge, operation_id,
+        data_dir, java_path, explicitly_approved_host_execution, cancelled, &mut metrics,
+    )
+}
+
+/// Instrumented official Forge path. Verified Maven/installer cache outcomes
+/// are recorded as download cache hits/misses; processor output caching remains
+/// a separate follow-up because it needs a verified loader restore API.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_official_windows_1165_with_metrics(
+    archive_sha256: &str,
+    selected_minecraft: &str,
+    selected_forge: &str,
+    operation_id: &str,
+    data_dir: &Path,
+    java_path: &Path,
+    explicitly_approved_host_execution: bool,
+    cancelled: &AtomicBool,
+    metrics: &mut crate::metrics::ImportMetrics,
+) -> Result<PreparedOfficialForge, String> {
     let release =
         tl_loader::forge_family::reviewed_forge_release(selected_minecraft, selected_forge)
             .map_err(|e| e.to_string())?;
@@ -342,6 +367,7 @@ pub fn prepare_official_windows_1165(
         None,
         32 * 1024 * 1024,
         cancelled,
+        metrics,
     )?;
     let profile_json = installer_json(&installer, "install_profile.json")?;
     let derived_text = installer_json(&installer, "version.json")?;
@@ -372,6 +398,7 @@ pub fn prepare_official_windows_1165(
                 Some(req.size_bytes),
                 MAX_LIB,
                 cancelled,
+                metrics,
             )?;
             artifact_map.insert(
                 req.coordinate.clone(),
@@ -480,6 +507,7 @@ pub fn prepare_official_windows_1165(
         forge_version: selected_forge.into(),
         pack_archive_sha256: archive_sha256.to_owned(),
     };
+    let processor_started = std::time::Instant::now();
     let executed = VerifiedProcessorExecution::run_official_windows_1165(
         &selection,
         &installer,
@@ -491,6 +519,7 @@ pub fn prepare_official_windows_1165(
         cancelled,
     )
     .map_err(|e| format!("official Forge processor execution refused/failed: {e}"))?;
+    let processor_elapsed = processor_started.elapsed();
     // Source-empty artifacts can only be extracted from this already checksum-
     // pinned installer (or produced with matching official output hash).
     let mut generated = Vec::new();
@@ -526,6 +555,13 @@ pub fn prepare_official_windows_1165(
     }
     let mut maven = artifact_map.into_values().collect::<Vec<_>>();
     maven.sort_by(|a, b| a.coordinate.cmp(&b.coordinate));
+    let generated_bytes = generated.iter().map(|item| item.size_bytes).sum::<u64>();
+    metrics.record_phase(
+        crate::metrics::ImportPhase::ForgeProcessor,
+        processor_elapsed,
+        generated_bytes,
+        generated.len() as u64,
+    );
     Ok(PreparedOfficialForge {
         selection,
         profile_json,
