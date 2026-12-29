@@ -120,7 +120,10 @@ fn populate_processor_cache(
         return Err("Forge processor cache staging path already exists".into());
     }
     fs::create_dir(&stage).map_err(|e| e.to_string())?;
-    reject_cache_reparse_ancestors(&stage)?;
+    if let Err(error) = reject_cache_reparse_ancestors(&stage) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(error);
+    }
     let result = (|| {
         let mut bytes = 0_u64;
         let mut files = 0_u64;
