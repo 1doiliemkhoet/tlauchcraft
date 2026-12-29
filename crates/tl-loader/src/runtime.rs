@@ -398,11 +398,12 @@ fn restore_verified_processor_execution_from_cache_with_pins(
             }
         }
     }
-    if declared.len() != expected_jars.len()
-        || expected_jars.iter().any(|(path, sha1)| {
-            declared.get(path).is_none_or(|actual| !actual.eq_ignore_ascii_case(sha1))
-        })
-    {
+    if expected_jars.iter().any(|(path, sha1)| {
+        declared.get(path).is_none_or(|actual| !actual.eq_ignore_ascii_case(sha1))
+    }) || declared.iter().any(|(path, _)| {
+        path.to_ascii_lowercase().ends_with(".jar")
+            && !expected_jars.iter().any(|(pinned, _)| pinned == path)
+    }) {
         return Err(LoaderError::InvalidMetadata(
             "Forge cache output manifest differs from the release-pinned JAR set".into(),
         ));
@@ -1435,7 +1436,7 @@ mod tests {
         let request = cache_test_request(&root, &pin_refs);
         let error = restore_verified_processor_execution_from_cache_with_pins(
             &request, &root, &pin_refs
-        ).unwrap_err();
+        ).err().unwrap();
         assert!(error.to_string().contains("client-extra.jar"));
         fs::remove_dir_all(root).unwrap();
     }
@@ -1495,17 +1496,33 @@ mod tests {
         assert!(VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
             &request, &junction, &key
         ).is_err());
-        assert!(reject_protected_storage_path(Path::new(r"C:\cache\worlds\forge")).is_err());
-        assert!(reject_protected_storage_path(Path::new(r"C:\cache\..\profiles\forge")).is_err());
-        let file_junction = root.join("file-junction");
-        let source = target.join("generated/client-slim.jar");
-        fs::write(&source, b"fixture").unwrap();
+
+        let output_target = root.join("output-target");
+        let output_cache = root.join("output-cache");
+        fs::create_dir_all(&output_target).unwrap();
+        fs::create_dir(&output_cache).unwrap();
+        let output_link = output_cache.join("generated");
         let status = std::process::Command::new("cmd.exe")
-            .args(["/C", "mklink", file_junction.to_str().unwrap(), source.to_str().unwrap()])
+            .args(["/C", "mklink", "/J", output_link.to_str().unwrap(), output_target.to_str().unwrap()])
             .status().unwrap();
-        if status.success() {
-            assert!(reject_symlink_ancestors(&file_junction).is_err());
-        }
+        assert!(status.success());
+        let output_request = cache_test_request(&output_cache, &pins);
+        assert!(restore_verified_processor_execution_from_cache_with_pins(
+            &output_request, &output_cache, &pins
+        ).is_err());
+
+        let protected_worlds = root.join("worlds").join("forge-cache");
+        let protected_profiles = root.join("profiles").join("forge-cache");
+        fs::create_dir_all(&protected_worlds).unwrap();
+        fs::create_dir_all(&protected_profiles).unwrap();
+        assert!(restore_verified_processor_execution_from_cache_with_pins(
+            &request, &protected_worlds, &pins
+        ).is_err());
+        assert!(restore_verified_processor_execution_from_cache_with_pins(
+            &request, &protected_profiles, &pins
+        ).is_err());
+
+        fs::remove_dir(&output_link).unwrap();
         fs::remove_dir(&junction).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
