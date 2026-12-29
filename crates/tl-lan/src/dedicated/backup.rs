@@ -34,7 +34,6 @@ pub struct BackupReport {
     pub manifest: BackupManifest,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BackupEntry {
     pub backup_id: String,
@@ -63,13 +62,18 @@ pub fn list_backups(paths: &DedicatedServerPaths) -> Result<Vec<BackupEntry>> {
         let backup_id = item.file_name().to_string_lossy().into_owned();
         let path = item.path();
         let metadata = fs::symlink_metadata(&path)?;
-        let created_at = metadata.modified().ok()
+        let created_at = metadata
+            .modified()
+            .ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map(|duration| duration.as_millis())
             .unwrap_or(0);
         if metadata_is_link_or_reparse(&metadata) {
             entries.push(BackupEntry {
-                backup_id, created_at, files_count: 0, total_bytes: 0,
+                backup_id,
+                created_at,
+                files_count: 0,
+                total_bytes: 0,
                 status: "unsafe_reparse_point".into(),
             });
             continue;
@@ -81,7 +85,10 @@ pub fn list_backups(paths: &DedicatedServerPaths) -> Result<Vec<BackupEntry>> {
             Ok(value) if value.starts_with(&base) => value,
             _ => {
                 entries.push(BackupEntry {
-                    backup_id, created_at, files_count: 0, total_bytes: 0,
+                    backup_id,
+                    created_at,
+                    files_count: 0,
+                    total_bytes: 0,
                     status: "unsafe_reparse_point".into(),
                 });
                 continue;
@@ -92,14 +99,20 @@ pub fn list_backups(paths: &DedicatedServerPaths) -> Result<Vec<BackupEntry>> {
             Ok(meta) if meta.is_file() && !metadata_is_link_or_reparse(&meta) => meta,
             Ok(_) => {
                 entries.push(BackupEntry {
-                    backup_id, created_at, files_count: 0, total_bytes: 0,
+                    backup_id,
+                    created_at,
+                    files_count: 0,
+                    total_bytes: 0,
                     status: "invalid_manifest".into(),
                 });
                 continue;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 entries.push(BackupEntry {
-                    backup_id, created_at, files_count: 0, total_bytes: 0,
+                    backup_id,
+                    created_at,
+                    files_count: 0,
+                    total_bytes: 0,
                     status: "missing_manifest".into(),
                 });
                 continue;
@@ -114,21 +127,39 @@ pub fn list_backups(paths: &DedicatedServerPaths) -> Result<Vec<BackupEntry>> {
             Some(manifest)
                 if manifest.schema_version == 1
                     && manifest.files_count == manifest.files.len() as u64
-                    && manifest.files.iter().all(|file| safe_relative_path(&file.path))
-                    && manifest.files.iter().try_fold(0u64, |sum, file| sum.checked_add(file.bytes)) == Some(manifest.total_bytes) =>
+                    && manifest
+                        .files
+                        .iter()
+                        .all(|file| safe_relative_path(&file.path))
+                    && manifest
+                        .files
+                        .iter()
+                        .try_fold(0u64, |sum, file| sum.checked_add(file.bytes))
+                        == Some(manifest.total_bytes) =>
             {
                 entries.push(BackupEntry {
-                    backup_id, created_at, files_count: manifest.files_count,
-                    total_bytes: manifest.total_bytes, status: "valid".into(),
+                    backup_id,
+                    created_at,
+                    files_count: manifest.files_count,
+                    total_bytes: manifest.total_bytes,
+                    status: "valid".into(),
                 });
             }
             _ => entries.push(BackupEntry {
-                backup_id, created_at, files_count: 0, total_bytes: 0,
+                backup_id,
+                created_at,
+                files_count: 0,
+                total_bytes: 0,
                 status: "invalid_manifest".into(),
             }),
         }
     }
-    entries.sort_by(|left, right| right.created_at.cmp(&left.created_at).then_with(|| left.backup_id.cmp(&right.backup_id)));
+    entries.sort_by(|left, right| {
+        right
+            .created_at
+            .cmp(&left.created_at)
+            .then_with(|| left.backup_id.cmp(&right.backup_id))
+    });
     Ok(entries)
 }
 
@@ -519,9 +550,15 @@ mod tests {
         fs::create_dir(paths.backups.join("missing")).unwrap();
         let listed = list_backups(&paths).unwrap();
         assert_eq!(listed.len(), 3);
-        assert!(listed.iter().any(|entry| entry.backup_id == "good" && entry.status == "valid" && entry.files_count == 2));
-        assert!(listed.iter().any(|entry| entry.backup_id == "broken" && entry.status == "invalid_manifest"));
-        assert!(listed.iter().any(|entry| entry.backup_id == "missing" && entry.status == "missing_manifest"));
+        assert!(listed.iter().any(|entry| entry.backup_id == "good"
+            && entry.status == "valid"
+            && entry.files_count == 2));
+        assert!(listed
+            .iter()
+            .any(|entry| entry.backup_id == "broken" && entry.status == "invalid_manifest"));
+        assert!(listed
+            .iter()
+            .any(|entry| entry.backup_id == "missing" && entry.status == "missing_manifest"));
     }
 
     #[test]
@@ -536,9 +573,12 @@ mod tests {
         let linked = std::os::unix::fs::symlink(outside.path(), &link).is_ok();
         #[cfg(not(any(windows, unix)))]
         let linked = false;
-        if !linked { return; }
+        if !linked {
+            return;
+        }
         let listed = list_backups(&paths).unwrap();
-        assert!(listed.iter().any(|entry| entry.backup_id == "linked" && entry.status == "unsafe_reparse_point"));
+        assert!(listed
+            .iter()
+            .any(|entry| entry.backup_id == "linked" && entry.status == "unsafe_reparse_point"));
     }
-
 }
