@@ -314,7 +314,7 @@ impl VerifiedProcessorExecution {
                             LoaderError::UnsupportedReleaseForCacheRestore { .. }
                         ) {
                             ProcessorCacheDisposition::Unsupported
-                        } else if cache_root.exists() {
+                        } else if fs::symlink_metadata(cache_root).is_ok() {
                             ProcessorCacheDisposition::Invalidated
                         } else {
                             ProcessorCacheDisposition::Miss
