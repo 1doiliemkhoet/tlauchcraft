@@ -301,22 +301,28 @@ impl VerifiedProcessorExecution {
 
         let mut cache_disposition = ProcessorCacheDisposition::Miss;
         if let Some((cache_root, cache_key)) = cache {
-            match Self::restore_verified_processor_execution_from_cache(&request, cache_root, cache_key) {
-                Ok(restored) => return Ok((restored, ProcessorCacheDisposition::Hit)),
-                Err(error) => {
-                    cache_disposition = if matches!(
-                        &error,
-                        LoaderError::UnsupportedReleaseForCacheRestore { .. }
-                    ) {
-                        ProcessorCacheDisposition::Unsupported
-                    } else if cache_root.exists() {
-                        ProcessorCacheDisposition::Invalidated
-                    } else {
-                        ProcessorCacheDisposition::Miss
-                    };
-                    // Cache failure is deliberately non-fatal; fresh execution
-                    // still goes through all existing permit, hash and Job checks.
-                    let _ = error;
+            if cache_key.mc_version != selection.minecraft_version
+                || cache_key.forge_version != selection.forge_version
+            {
+                cache_disposition = ProcessorCacheDisposition::Invalidated;
+            } else {
+                match Self::restore_verified_processor_execution_from_cache(&request, cache_root, cache_key) {
+                    Ok(restored) => return Ok((restored, ProcessorCacheDisposition::Hit)),
+                    Err(error) => {
+                        cache_disposition = if matches!(
+                            &error,
+                            LoaderError::UnsupportedReleaseForCacheRestore { .. }
+                        ) {
+                            ProcessorCacheDisposition::Unsupported
+                        } else if cache_root.exists() {
+                            ProcessorCacheDisposition::Invalidated
+                        } else {
+                            ProcessorCacheDisposition::Miss
+                        };
+                        // Cache failure is deliberately non-fatal; fresh execution
+                        // still goes through all existing permit, hash and Job checks.
+                        let _ = error;
+                    }
                 }
             }
         }
