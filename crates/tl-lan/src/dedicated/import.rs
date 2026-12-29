@@ -129,44 +129,49 @@ try {
 }
 "#;
 
-fn extract_archive(archive: &Path, destination: &Path) -> Result<()> {
-    let shell = if cfg!(windows) {
-        "powershell.exe"
-    } else {
-        "pwsh"
-    };
-    let output = Command::new(shell)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            POWERSHELL_EXTRACTOR,
-        ])
+fn extract_archive<F: Fn(ImportProgress)>(archive: &Path, destination: &Path, on_progress: &F) -> Result<()> {
+    let shell = if cfg!(windows) { "powershell.exe" } else { "pwsh" };
+    let mut child = Command::new(shell)
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", POWERSHELL_EXTRACTOR])
         .env("TL_SERVER_PACK_ZIP", archive)
         .env("TL_SERVER_PACK_DEST", destination)
-        .output()
-        .map_err(|e| {
-            DedicatedServerError::InvalidServerPack(format!("cannot start safe ZIP extractor: {e}"))
-        })?;
-    if !output.status.success() {
-        let message = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stderr),
-            String::from_utf8_lossy(&output.stdout)
-        );
-        if message.contains("UNSAFE_ARCHIVE_ENTRY:") {
-            return Err(DedicatedServerError::UnsafeArchiveEntry(
-                message.trim().into(),
-            ));
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| DedicatedServerError::InvalidServerPack(format!("cannot start safe ZIP extractor: {error}")))?;
+    let stderr = child.stderr.take().ok_or_else(|| DedicatedServerError::InvalidServerPack("ZIP extractor stderr unavailable".into()))?;
+    let stderr_reader = thread::spawn(move || {
+        let mut output = String::new();
+        let _ = BufReader::new(stderr).read_to_string(&mut output);
+        output
+    });
+    let stdout = child.stdout.take().ok_or_else(|| DedicatedServerError::InvalidServerPack("ZIP extractor stdout unavailable".into()))?;
+    let mut stdout_text = String::new();
+    for line in BufReader::new(stdout).lines() {
+        let line = line.map_err(|error| DedicatedServerError::InvalidServerPack(error.to_string()))?;
+        if let Some(progress) = line.strip_prefix("TL_IMPORT_PROGRESS\t") {
+            let values: Vec<_> = progress.split('\t').collect();
+            if values.len() == 3 {
+                if let (Ok(entries_processed), Ok(total_entries), Ok(bytes_extracted)) = (values[0].parse(), values[1].parse(), values[2].parse()) {
+                    on_progress(ImportProgress { stage: "extracting".into(), entries_processed, total_entries, bytes_extracted });
+                }
+            }
+        } else if !line.is_empty() {
+            stdout_text.push_str(&line);
+            stdout_text.push('\n');
         }
-        return Err(DedicatedServerError::InvalidServerPack(
-            message.trim().into(),
-        ));
+    }
+    let status = child.wait().map_err(|error| DedicatedServerError::InvalidServerPack(error.to_string()))?;
+    let stderr_text = stderr_reader.join().unwrap_or_default();
+    if !status.success() {
+        let message = format!("{stderr_text}{stdout_text}");
+        if message.contains("UNSAFE_ARCHIVE_ENTRY:") {
+            return Err(DedicatedServerError::UnsafeArchiveEntry(message.trim().into()));
+        }
+        return Err(DedicatedServerError::InvalidServerPack(message.trim().into()));
     }
     Ok(())
 }
-
 fn verify_extracted_tree(root: &Path) -> Result<()> {
     let mut stack = vec![root.to_path_buf()];
     let mut files = 0usize;
