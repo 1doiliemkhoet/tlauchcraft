@@ -1,12 +1,12 @@
 use serde::Serialize;
-use std::{collections::{HashMap, VecDeque}, net::Ipv4Addr, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
+use std::{collections::{HashMap, VecDeque}, net::Ipv4Addr, path::PathBuf, sync::{Arc, Mutex}, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tl_lan::dedicated::{
     backup_world, build_forge_1201_plan, create_instance, discover_java17, import_server_pack_with_progress,
     list_backups, list_instances, list_players, open_instance, restore_world, update_server_properties,
     validate_server_id, BackupEntry, BackupReport, DedicatedServerError, DedicatedServerManager,
     DedicatedServerManifest, DedicatedServerPaths, ImportProgress, ManagedServerProperties,
-    NetworkProfile, OfflinePlayer, ProcessOptions, ProcessState, RestoreReport, ServerEvent,
+    NetworkProfile, OfflinePlayer, ProcessOptions, ProcessState, ServerEvent,
 };
 
 const MAX_LOG_LINES: usize = 2_000;
@@ -33,6 +33,13 @@ pub struct ServerDetails {
 pub struct ServerStatus {
     pub server_id: String,
     pub state: ProcessState,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupResult {
+    pub destination: String,
+    pub files_count: u64,
+    pub total_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -237,13 +244,14 @@ pub fn server_get_players(app: AppHandle, server_id: String) -> Result<Vec<Offli
     list_players(&paths(&app, &server_id)?).map_err(map_core_error)
 }
 #[tauri::command]
-pub fn server_create_backup(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String, backup_name: String) -> Result<BackupReport, String> {
+pub fn server_create_backup(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String, backup_name: String) -> Result<BackupResult, String> {
     let p = paths(&app, &server_id)?;
     let manager = manager_for(&state, &server_id)?;
     let m = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?;
     let report = backup_world(&p, &backup_name, &m).map_err(map_core_error)?;
-    let _ = app.emit("server:backup-completed", serde_json::json!({"server_id":server_id,"report":report}));
-    Ok(report)
+    let result = BackupResult { destination: report.destination.to_string_lossy().into_owned(), files_count: report.manifest.files.len() as u64, total_bytes: report.manifest.total_bytes };
+    let _ = app.emit("server:backup-completed", serde_json::json!({"server_id":server_id,"report":result}));
+    Ok(result)
 }
 #[tauri::command]
 pub fn server_list_backups(app: AppHandle, server_id: String) -> Result<Vec<BackupEntry>, String> {
