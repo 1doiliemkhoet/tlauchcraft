@@ -33,13 +33,7 @@ pub struct ImportMetrics {
 }
 
 impl ImportMetrics {
-    pub fn record_phase(
-        &mut self,
-        phase: ImportPhase,
-        elapsed: Duration,
-        bytes: u64,
-        files: u64,
-    ) {
+    pub fn record_phase(&mut self, phase: ImportPhase, elapsed: Duration, bytes: u64, files: u64) {
         let entry = self.phases.entry(phase).or_default();
         entry.elapsed_ms = entry.elapsed_ms.saturating_add(elapsed.as_millis());
         entry.bytes = entry.bytes.saturating_add(bytes);
