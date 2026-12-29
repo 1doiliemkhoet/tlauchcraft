@@ -229,9 +229,17 @@ impl VerifiedProcessorExecution {
         cancel: &AtomicBool,
     ) -> Result<Self, LoaderError> {
         Self::run_official_windows_1165_inner(
-            selection, official_installer, profile_json, derived, bindings,
-            approved_java_sha1, explicit_user_consent, cancel, None,
-        ).map(|(execution, _)| execution)
+            selection,
+            official_installer,
+            profile_json,
+            derived,
+            bindings,
+            approved_java_sha1,
+            explicit_user_consent,
+            cancel,
+            None,
+        )
+        .map(|(execution, _)| execution)
     }
 
     /// Forge 1.20.1 entry point: validate cache before Java, otherwise run the
@@ -251,8 +259,15 @@ impl VerifiedProcessorExecution {
         cache_key: &ForgeProcessorCacheKey,
     ) -> Result<(Self, ProcessorCacheDisposition), LoaderError> {
         Self::run_official_windows_1165_inner(
-            selection, official_installer, profile_json, derived, bindings,
-            approved_java_sha1, explicit_user_consent, cancel, Some((cache_root, cache_key)),
+            selection,
+            official_installer,
+            profile_json,
+            derived,
+            bindings,
+            approved_java_sha1,
+            explicit_user_consent,
+            cancel,
+            Some((cache_root, cache_key)),
         )
     }
 
@@ -306,10 +321,13 @@ impl VerifiedProcessorExecution {
             {
                 cache_disposition = ProcessorCacheDisposition::Invalidated;
             } else {
-                match Self::restore_verified_processor_execution_from_cache(&request, cache_root, cache_key) {
+                match Self::restore_verified_processor_execution_from_cache(
+                    &request, cache_root, cache_key,
+                ) {
                     Ok(restored) => return Ok((restored, ProcessorCacheDisposition::Hit)),
                     Err(error) => {
-                        cache_disposition = processor_cache_disposition_for_error(&error, cache_root);
+                        cache_disposition =
+                            processor_cache_disposition_for_error(&error, cache_root);
                         // Cache failure is deliberately non-fatal; fresh execution
                         // still goes through all existing permit, hash and Job checks.
                         let _ = error;
