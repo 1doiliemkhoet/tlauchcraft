@@ -1413,7 +1413,8 @@ mod tests {
                 outputs: pins
                     .iter()
                     .filter(|(path, _)| {
-                        (*path == "generated/client-extra.jar" || *path == "generated/client-slim.jar")
+                        (*path == "generated/client-extra.jar"
+                            || *path == "generated/client-slim.jar")
                             && index == 3
                             || (*path == "generated/forge-client.jar" && index == 5)
                     })
