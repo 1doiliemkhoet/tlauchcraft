@@ -5,10 +5,10 @@
 //! cargo run --locked -p tl-pack --example forge_cold_warm_benchmark --
 //!   <fresh-absolute-root> <absolute-java.exe> --approve-official-processors
 //!
-//! The cold pass downloads verified Mojang/Forge artifacts into an empty cache;
-//! the warm pass reuses that same cache. Processor output caching is deliberately
-//! NOT implemented in this PR, so processor execution still occurs in both
-//! passes. This is a Forge-subphase benchmark, not full modpack-import E2E.
+//! The cold pass executes the pinned processor graph and populates output cache;
+//! the warm pass should report VerifiedCacheRestore and skip Java processors.
+//! Run on Windows x64; no speedup threshold is claimed without a real-machine run.
+//! This is a Forge-subphase benchmark, not full modpack-import E2E.
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::{env, fs, path::PathBuf, sync::atomic::AtomicBool};
