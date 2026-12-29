@@ -74,17 +74,26 @@ try {
     if ($LASTEXITCODE -ne 0 -or $versionCanonicalSha1 -notmatch '^[0-9a-f]{40}$') {
         throw 'Unable to calculate canonical version.json SHA-1 with Python'
     }
-    $processors = @($profile.processors | Where-Object {
-        $null -eq $_.sides -or @($_.sides).Count -eq 0 -or @($_.sides) -contains 'client'
-    } | ForEach-Object {
-        [ordered]@{
-            jar = [string]$_.jar
-            sides = @($_.sides)
-            classpath = @($_.classpath)
-            args = @($_.args)
-            outputs = $_.outputs
+    $processors = @()
+    foreach ($raw in @($profile.processors)) {
+        $sidesProperty = $raw.PSObject.Properties['sides']
+        $sides = @()
+        if ($null -ne $sidesProperty -and $null -ne $sidesProperty.Value) { $sides = @($sidesProperty.Value) }
+        if ($sides.Count -gt 0 -and $sides -notcontains 'client') { continue }
+        $classpathProperty = $raw.PSObject.Properties['classpath']
+        $argsProperty = $raw.PSObject.Properties['args']
+        $outputsProperty = $raw.PSObject.Properties['outputs']
+        $classpath = if ($null -ne $classpathProperty) { @($classpathProperty.Value) } else { @() }
+        $arguments = if ($null -ne $argsProperty) { @($argsProperty.Value) } else { @() }
+        $processorOutputs = if ($null -ne $outputsProperty) { $outputsProperty.Value } else { $null }
+        $processors += [ordered]@{
+            jar = [string]$raw.jar
+            sides = $sides
+            classpath = $classpath
+            args = $arguments
+            outputs = $processorOutputs
         }
-    })
+    }
     $outputs = @()
     foreach ($processor in $processors) {
         if ($null -ne $processor.outputs) {
