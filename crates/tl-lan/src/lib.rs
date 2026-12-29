@@ -3,6 +3,7 @@
 pub mod e2e_preflight;
 pub mod forge_handoff;
 pub mod launch_bridge;
+pub mod skin_service;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
