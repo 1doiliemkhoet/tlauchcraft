@@ -355,7 +355,7 @@ pub fn snapshot_installed_folder_with_addons<F: FnMut(&'static str, usize, usize
             ));
         }
         let source = mod_dir.join(filename);
-        observed_hashes(&source)?;
+        validate_local_mod_metadata(&source)?;
         if index % 8 == 0 {
             progress("local_import.hashing_mods", index + 1, total_addons);
         }
@@ -619,6 +619,18 @@ fn collect_pack_assets(
         }
     }
     Ok(())
+}
+
+/// Cheap inventory preflight. Full SHA-1/SHA-256 is performed once when the
+/// selected source is copied into the private stage, and the destination is
+/// independently re-hashed at that trust boundary.
+fn validate_local_mod_metadata(path: &Path) -> Result<u64, String> {
+    no_symlink_ancestors(path)?;
+    let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !metadata.file_type().is_file() || metadata.len() == 0 || metadata.len() > MAX_MOD_BYTES {
+        return Err(format!("Invalid local mod file size/type: {}", path.display()));
+    }
+    Ok(metadata.len())
 }
 
 /// Hash source bytes; do not accept link/reparse-point mod inputs.
