@@ -215,6 +215,12 @@ pub fn server_send_command(state: State<'_, ServerOpsState>, server_id: String, 
     manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?.send_command(&command).map_err(|e| format!("SERVER_COMMAND: {e}"))
 }
 #[tauri::command]
+pub fn server_reset_crash(state: State<'_, ServerOpsState>, server_id: String) -> Result<(), String> {
+    let manager = manager_for(&state, &server_id)?;
+    manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?
+        .acknowledge_crash_as_stopped().map_err(|e| format!("SERVER_RESET: {e}"))
+}
+#[tauri::command]
 pub fn server_get_logs(state: State<'_, ServerOpsState>, server_id: String) -> Result<Vec<ServerLog>, String> {
     validate_server_id(&server_id).map_err(|e| format!("INVALID_SERVER_ID: {e}"))?;
     let all = state.logs.lock().map_err(|_| "SERVER_LOG_LOCK: poisoned".to_string())?;
@@ -249,7 +255,7 @@ pub fn server_create_backup(app: AppHandle, state: State<'_, ServerOpsState>, se
     let manager = manager_for(&state, &server_id)?;
     let m = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?;
     let report = backup_world(&p, &backup_name, &m).map_err(map_core_error)?;
-    let result = BackupResult { destination: report.destination.to_string_lossy().into_owned(), files_count: report.manifest.files.len() as u64, total_bytes: report.manifest.total_bytes };
+    let result = BackupResult { destination: report.destination.to_string_lossy().into_owned(), files_count: report.manifest.files_count, total_bytes: report.manifest.total_bytes };
     let _ = app.emit("server:backup-completed", serde_json::json!({"server_id":server_id,"report":result}));
     Ok(result)
 }
