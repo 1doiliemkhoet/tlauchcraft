@@ -151,3 +151,41 @@ export async function subscribeProgress(handler: (event: ProgressEvent) => void)
 }
 export function safeArchive(path: string): boolean { return /\.(zip|mrpack)$/i.test(path.trim()) && path.trim().length > 7; }
 export function safePercent(value?: number | null): number | undefined { return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : undefined; }
+
+
+export type DedicatedProcessState = 'Stopped' | 'Starting' | 'Running' | 'Stopping' | 'Crashed' | 'OomDetected';
+export type DedicatedServerManifest = { schema_version:number; server_id:string; display_name:string; minecraft_version:string; loader:string; created_unix_ms:number };
+export type DedicatedServerDetails = { manifest:DedicatedServerManifest; java_17_available:boolean };
+export type DedicatedServerStatus = { server_id:string; state:DedicatedProcessState };
+export type DedicatedServerLog = { stream:string; line:string };
+export type DedicatedServerPlayer = { uuid:string; username:string|null };
+export type DedicatedServerBackup = { backup_id:string; created_at:number; files_count:number; total_bytes:number; status:string };
+export type DedicatedImportProgress = { server_id:string; stage:string; entries_processed:number; total_entries:number; bytes_extracted:number };
+export type DedicatedBackupResult = { destination:string; files_count:number; total_bytes:number };
+export type DedicatedRestoreResult = { files_count:number; total_bytes:number; preserved_world:string|null };
+
+export const dedicatedServer = {
+  list: () => invoke<DedicatedServerManifest[]>('server_list'),
+  importPack: (archivePath:string, serverId:string, displayName:string) =>
+    invoke<{manifest:DedicatedServerManifest;server_pack_path:string}>('server_import_pack',{archivePath,serverId,displayName}),
+  details: (serverId:string) => invoke<DedicatedServerDetails>('server_get_details',{serverId}),
+  status: (serverId:string) => invoke<DedicatedServerStatus>('server_get_status',{serverId}),
+  start: (serverId:string) => invoke<void>('server_start',{serverId}),
+  stop: (serverId:string) => invoke<void>('server_stop',{serverId}),
+  command: (serverId:string, command:string) => invoke<void>('server_send_command',{serverId,command}),
+  logs: (serverId:string) => invoke<DedicatedServerLog[]>('server_get_logs',{serverId}),
+  updateConfig: (serverId:string, config:{bind:string;port:number;trustedLan:boolean;viewDistance:number;simulationDistance:number;onlineMode:boolean}) =>
+    invoke<string>('server_update_config',{serverId,...config}),
+  players: (serverId:string) => invoke<DedicatedServerPlayer[]>('server_get_players',{serverId}),
+  createBackup: (serverId:string, backupName:string) => invoke<DedicatedBackupResult>('server_create_backup',{serverId,backupName}),
+  backups: (serverId:string) => invoke<DedicatedServerBackup[]>('server_list_backups',{serverId}),
+  restoreBackup: (serverId:string, backupId:string) => invoke<DedicatedRestoreResult>('server_restore_backup',{serverId,backupId}),
+};
+export const DEDICATED_SERVER_EVENTS = [
+  'server:state-changed','server:log','server:startup-ready','server:player-joined',
+  'server:player-left','server:crashed','server:oom','server:backup-completed','server:import-progress'
+] as const;
+export async function subscribeDedicatedServerEvents(handler:(name:string,payload:any)=>void):Promise<()=>void>{
+  const results=await Promise.all(DEDICATED_SERVER_EVENTS.map(name=>listen(name,event=>handler(name,event.payload))));
+  return ()=>results.forEach(unlisten=>unlisten());
+}
