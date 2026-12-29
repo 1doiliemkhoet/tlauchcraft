@@ -41,7 +41,7 @@ pub struct SessionConfig {
     pub port: u16,
     pub host_username: String,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct SessionCredentials {
     pub skin_service_root: String,
     pub session_token: String,
@@ -141,7 +141,7 @@ fn start_session_inner(config: SessionConfig, allow_loopback: bool) -> SkinResul
         return Err(SkinServiceError::InvalidBind("skin service must bind a private LAN IPv4 address".into()));
     }
     validate_username(&config.host_username)
-        .map_err(|e| SkinServiceError::InvalidInput(e))?;
+        .map_err(SkinServiceError::InvalidInput)?;
     let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(config.bind_ip), config.port))?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
@@ -363,7 +363,7 @@ fn is_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 fn valid_png(bytes: &[u8], model: SkinModel) -> bool {
-    if bytes.len() < 24 || bytes.len() > MAX_PNG || &bytes[..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
+    if !(24..=MAX_PNG).contains(&bytes.len()) || &bytes[..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
         return false;
     }
     let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
@@ -436,14 +436,40 @@ mod tests {
     }
     #[test]
     fn bind_policy_rejects_wildcard_and_public_ip() {
-        for ip in [Ipv4Addr::UNSPECIFIED, Ipv4Addr::new(8,8,8,8)] {
+        for ip in [Ipv4Addr::UNSPECIFIED, Ipv4Addr::new(8,8,8,8), Ipv4Addr::LOCALHOST] {
             assert!(start_session(SessionConfig { bind_ip: ip, port: 0, host_username: "HostPlayer".into() }).is_err());
         }
     }
     #[test]
+    fn ram_quota_is_enforced_at_sixteen_mib() {
+        let session = start_session_inner(
+            SessionConfig { bind_ip: Ipv4Addr::LOCALHOST, port: 0, host_username: "HostPlayer".into() },
+            true,
+        ).unwrap();
+        for marker in 0..8u8 {
+            let mut png = vec![marker; MAX_PNG];
+            png[..8].copy_from_slice(b"\\x89PNG\\r\\n\\x1a\\n");
+            png[8..12].copy_from_slice(&13u32.to_be_bytes());
+            png[12..16].copy_from_slice(b"IHDR");
+            png[16..20].copy_from_slice(&64u32.to_be_bytes());
+            png[20..24].copy_from_slice(&64u32.to_be_bytes());
+            assert!(session.register_host_skin(SkinModel::Classic, &png).is_ok());
+        }
+        let mut overflow = vec![9u8; MAX_PNG];
+        overflow[..8].copy_from_slice(b"\\x89PNG\\r\\n\\x1a\\n");
+        overflow[8..12].copy_from_slice(&13u32.to_be_bytes());
+        overflow[12..16].copy_from_slice(b"IHDR");
+        overflow[16..20].copy_from_slice(&64u32.to_be_bytes());
+        overflow[20..24].copy_from_slice(&64u32.to_be_bytes());
+        assert_eq!(session.register_host_skin(SkinModel::Classic, &overflow), Err(SkinServiceError::QuotaExceeded));
+        session.stop_session();
+    }
+
+    #[test]
     fn real_host_guest_round_trip_and_stop() {
         let session = start_session_inner(SessionConfig { bind_ip: Ipv4Addr::LOCALHOST, port: 0, host_username: "HostPlayer".into() }, true).unwrap();
         let credentials = session.credentials();
+        assert_eq!(credentials.session_token.len(), 64);
         let host_png = fixture_png(64,64);
         let host_hash = session.register_host_skin(SkinModel::Classic, &host_png).unwrap();
         let join_body = br#"{"profile_id":"guest-profile","offline_username":"GuestPlayer"}"#;
