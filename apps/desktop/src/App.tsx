@@ -1,7 +1,7 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Activity, Box, CircleHelp, Download, FolderArchive, Gamepad2, HardDrive, LayoutDashboard, Monitor, Palette, Play, Settings2, ShieldAlert, Terminal, Trash2, Users, Wifi, XCircle } from 'lucide-react';
-import { backendError, installFailure, terminalInstallEvent, canPlayInstance, canCancelInstall, validateJavaForm, backendStatusLine, backendStatusSignature, isInstallPending, downloadEventsForView, statusPollInterval } from './desktopState';
+import { backendError, installFailure, terminalInstallEvent, canPlayInstance, canCancelInstall, validateJavaForm, backendStatusLine, backendStatusSignature, isInstallPending, downloadEventsForView, statusPollInterval, redactLanSkinSecrets } from './desktopState';
 import { EMPTY_CAPABILITIES, negotiate, operations, safeArchive, safePercent, subscribeProgress, type Capabilities, type Feature, type GameInstance, type OfflineProfile, type ProgressEvent, type PackMetadata, type CurseForgeResolveReport, type CurseForgeStageReport, type StagedPackReceipt, type InstalledPackMod, type JavaSettings, type MemoryInfo, type GameStatus, type LaunchPreflight, type SkinRecord, type SkinModel, type LanSkinHostSession, type LanSkinJoinReceipt } from './backend';
 
 
@@ -96,9 +96,9 @@ export default function App() {
     setBusy(true); setActiveTask(label); setError(undefined);
     log(`${label}: started`);
     try { await fn(); log(`${label}: backend responded; verify status below (not a completed install)`); }
-    catch (e) { const message = backendError(e); setError(message); log(`${label} failed: ${message}`); }
+    catch (e) { const message = redactLanSkinSecrets(backendError(e), [lanGuestToken, lanHostSession?.session_token]); setError(message); log(`${label} failed: ${message}`); }
     finally { setBusy(false); setActiveTask(null); }
-  }, [log]);
+  }, [log, lanGuestToken, lanHostSession?.session_token]);
   const refresh = useCallback(async (c: Capabilities) => {
     const tasks = [
       c.features.profiles ? operations.listProfiles(c).then(setProfiles) : Promise.resolve(),
