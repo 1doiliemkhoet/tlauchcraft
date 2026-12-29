@@ -53,6 +53,8 @@ pub enum LoaderError {
     NeedsInstallerExecution,
     #[error("unsupported loader metadata: {0}")]
     UnsupportedVersion(String),
+    #[error("UnsupportedReleaseForCacheRestore: Forge {minecraft}-{forge} has no independently audited cache pins")]
+    UnsupportedReleaseForCacheRestore { minecraft: String, forge: String },
 }
 
 impl From<LoaderError> for tl_core::CoreError {
@@ -63,6 +65,7 @@ impl From<LoaderError> for tl_core::CoreError {
                 Self::CompatibilityConflict
             }
             LoaderError::UnsupportedVersion(_) => Self::UnsupportedVersion,
+            LoaderError::UnsupportedReleaseForCacheRestore { .. } => Self::UnsupportedVersion,
             LoaderError::NeedsInstallerExecution => Self::NotVerified,
         }
     }
