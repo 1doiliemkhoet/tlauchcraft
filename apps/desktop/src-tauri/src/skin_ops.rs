@@ -87,6 +87,11 @@ pub struct LanSkinState {
     host: Mutex<Option<HostSession>>,
     guests: Mutex<HashMap<Uuid, GuestSession>>,
 }
+impl Drop for LanSkinState {
+    fn drop(&mut self) {
+        shutdown_lan_skin(self);
+    }
+}
 impl LanSkinState {
     pub fn root_for(&self, profile_id: Uuid, instance_id: Uuid) -> Option<String> {
         if let Ok(guests)=self.guests.lock() {
@@ -141,7 +146,7 @@ fn profile_and_library(profile_id: Uuid) -> Result<(OfflineProfile,SkinLibrary),
 
 #[tauri::command]
 pub fn lan_skin_start_session(
-    state: tauri::State<'_,LanSkinState>,
+    state: tauri::State<'_,std::sync::Arc<LanSkinState>>,
     bind_ip: String,
     profile_id: String,
 ) -> Result<LanSkinHostSession,String> {
