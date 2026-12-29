@@ -8,7 +8,7 @@ use std::{
     sync::Mutex,
     time::Duration,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tl_core::{GameInstance, OfflineProfile, LoaderKind};
 use tl_lan::skin_service::{self, SessionConfig, SkinModel as LanSkinModel, SkinSession};
 use tl_skin::{
@@ -177,7 +177,7 @@ pub fn lan_skin_start_session(
 
 fn cleanup_managed_lan_configs(profile_ids: &HashSet<Uuid>) -> Result<(),String> {
     if profile_ids.is_empty() { return Ok(()); }
-    let mut store=super::open_store().map_err(|e|e.to_string())?;
+    let store=super::open_store().map_err(|e|e.to_string())?;
     let instances=store.list_instances().map_err(|e|e.to_string())?;
     let library=open_library()?;
     for instance in instances.into_iter().filter(|i|profile_ids.contains(&i.profile_id) && i.loader.kind==LoaderKind::Forge) {
@@ -211,7 +211,7 @@ pub fn shutdown_lan_skin(state: &LanSkinState) {
 }
 
 #[tauri::command]
-pub fn lan_skin_stop_session(state: tauri::State<'_,LanSkinState>) -> Result<(),String> {
+pub fn lan_skin_stop_session(state: tauri::State<'_,std::sync::Arc<LanSkinState>>) -> Result<(),String> {
     let mut profile_ids=HashSet::new();
     if let Some(active)=state.host.lock().map_err(|_|"LAN skin state unavailable")?.take() {
         profile_ids.insert(active.profile_id);
@@ -275,7 +275,7 @@ pub fn lan_skin_join_and_upload(
 ) -> Result<LanSkinJoinReceipt,String> {
     let profile_uuid=Uuid::parse_str(&profile_id).map_err(|_|"Invalid profile ID")?;
     let instance_uuid=Uuid::parse_str(&instance_id).map_err(|_|"Invalid instance ID")?;
-    let mut store=super::open_store().map_err(|e|e.to_string())?;
+    let store=super::open_store().map_err(|e|e.to_string())?;
     let profile=store.get_profile(profile_uuid).map_err(|e|e.to_string())?.ok_or("Offline profile not found")?;
     let instance=store.get_instance(instance_uuid).map_err(|e|e.to_string())?.ok_or("Instance not found")?;
     if instance.profile_id!=profile_uuid || instance.loader.kind!=LoaderKind::Forge
@@ -298,7 +298,7 @@ pub fn lan_skin_join_and_upload(
     if upload!=Some(201) { return Err("LAN Skin service did not confirm the PNG upload".into()); }
     state.guests.lock().map_err(|_|"LAN skin state unavailable")?.insert(instance_uuid,GuestSession{
         profile_id:profile_uuid,skin_service_root:skin_service_root.clone(),
-        session_token,peer_id:peer_id.clone()
+        peer_id:peer_id.clone()
     });
     Ok(LanSkinJoinReceipt{
         peer_id,skin_service_root,
