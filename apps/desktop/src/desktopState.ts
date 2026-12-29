@@ -1,4 +1,4 @@
-import type { GameInstance, GameStatus, JavaSettings, MemoryInfo, ProgressEvent, LaunchPreflight } from './backend';
+import type { BlockedMod, GameInstance, GameStatus, JavaSettings, MemoryInfo, ProgressEvent, LaunchPreflight } from './backend';
 
 // Deterministic UI state rules, independent of Tauri I/O.
 export function backendError(error: unknown): string {
@@ -49,4 +49,15 @@ export function downloadEventsForView(events: ProgressEvent[], showAll: boolean)
 }
 export function statusPollInterval(statuses: GameStatus[]): number {
   return statuses.some(isInstallPending) ? 2400 : 9000;
+}
+
+export function canImportBlockedMod(mod: BlockedMod): boolean {
+  return mod.availability === 'needs_manual_download' && mod.can_manual_import === true &&
+    mod.project_id > 0 && mod.file_id > 0 && Boolean(mod.file_name);
+}
+export function blockedModStatus(mod: BlockedMod): string {
+  if (mod.availability === 'metadata_denied_403') return 'Metadata denied (HTTP 403) — manual import blocked';
+  if (mod.availability === 'needs_manual_download') return 'Needs manual download';
+  if (mod.availability === 'permission_denied') return 'Permission denied';
+  return mod.availability.replaceAll('_', ' ');
 }

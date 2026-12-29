@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { backendError, canCancelInstall, canPlayInstance, installFailure, terminalInstallEvent, validateJavaForm, backendStatusLine, backendStatusSignature, isInstallPending, downloadEventsForView, statusPollInterval } from './desktopState';
-import type { GameInstance, GameStatus, JavaSettings, MemoryInfo, ProgressEvent } from './backend';
+import { backendError, canCancelInstall, canPlayInstance, installFailure, terminalInstallEvent, validateJavaForm, backendStatusLine, backendStatusSignature, isInstallPending, downloadEventsForView, statusPollInterval, canImportBlockedMod, blockedModStatus } from './desktopState';
+import type { BlockedMod, GameInstance, GameStatus, JavaSettings, MemoryInfo, ProgressEvent } from './backend';
 
 const instance: GameInstance = {
   id:'instance-1', display_name:'Vanilla 1.21.1', root_path:'instances/instance-1',
@@ -115,5 +115,27 @@ describe('Downloads tab bounded rendering and idle IPC cadence', () => {
     expect(statusPollInterval([status])).toBe(9000);
     expect(statusPollInterval([{...status,installing:true,install_state:'downloading'}])).toBe(2400);
     expect(statusPollInterval([{...status,installing:false,install_state:'verifying'}])).toBe(2400);
+  });
+});
+
+describe('blocked CurseForge mod safety state', () => {
+  const manual: BlockedMod = {
+    project_id: 101, file_id: 202, required: true, file_name: 'example.jar',
+    download_url: null, project_page_url: 'https://www.curseforge.com/minecraft/mc-mods/example',
+    availability: 'needs_manual_download', reason: 'Direct CDN unavailable', can_manual_import: true
+  };
+  const denied: BlockedMod = {
+    ...manual, file_name: null, availability: 'metadata_denied_403',
+    reason: 'HTTP 403: file metadata denied', can_manual_import: false
+  };
+  it('enables import only for authoritative NeedsManualDownload records', () => {
+    expect(canImportBlockedMod(manual)).toBe(true);
+    expect(blockedModStatus(manual)).toBe('Needs manual download');
+    expect(canImportBlockedMod({ ...manual, can_manual_import: false })).toBe(false);
+    expect(canImportBlockedMod({ ...manual, project_id: 0 })).toBe(false);
+  });
+  it('keeps MetadataDenied403 fail-closed', () => {
+    expect(canImportBlockedMod(denied)).toBe(false);
+    expect(blockedModStatus(denied)).toContain('HTTP 403');
   });
 });

@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use tl_core::{CoreError, GameInstance, OfflineProfile, CONTRACT_VERSION};
 use tl_storage::{default_data_dir, isolated_data_dir, InstanceStore, ProfileStore, SqliteStore};
 use tl_pack::{inspect_archive, PackMetadata};
-use tl_pack::curseforge::{configured_api_key, resolve_curseforge_files, CurseForgeResolveReport, OfficialApiClient};
-use tl_pack::install::{InstallStatus, StageReport};
+use tl_pack::curseforge::{configured_api_key, resolve_curseforge_files, CurseForgeResolveReport, FileAvailability, OfficialApiClient};
+use tl_pack::install::{BlockedMod, InstallStatus, StageReport};
 use tl_pack::transaction::{stage_transaction, TransactionState};
 use std::sync::{Mutex, OnceLock, atomic::{AtomicBool, Ordering}};
 use std::collections::HashMap;
@@ -138,6 +138,21 @@ fn pack_jobs() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
     PACK_JOBS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[derive(Clone)]
+struct CachedPackResolution { archive_sha256: String, report: CurseForgeResolveReport }
+static PACK_RESOLUTIONS: OnceLock<Mutex<HashMap<String, CachedPackResolution>>> = OnceLock::new();
+fn pack_resolutions() -> &'static Mutex<HashMap<String, CachedPackResolution>> {
+    PACK_RESOLUTIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn blocked_mods_for_ui(report: &CurseForgeResolveReport) -> Vec<BlockedMod> {
+    report.files.iter().filter(|file| file.availability != FileAvailability::Available).map(|file| BlockedMod {
+        project_id: file.project_id, file_id: file.file_id, required: file.required,
+        file_name: file.file_name.clone(), download_url: file.download_url.clone(),
+        project_page_url: file.project_page_url.clone(), availability: file.availability.clone(),
+        reason: file.reason.clone(), can_manual_import: file.allows_manual_import(),
+    }).collect()
+}
+
 #[derive(Serialize, Clone)]
 struct PackProgress {
     contract_version: u32,
@@ -210,10 +225,11 @@ async fn pack_stage_curseforge(
         let key = configured_api_key().map_err(|e| e.to_string())?;
         let resolved = resolve_curseforge_files(&metadata, &OfficialApiClient, &key)
             .map_err(|e| e.to_string())?;
+        let cached_resolution = CachedPackResolution { archive_sha256: metadata.archive_sha256.clone(), report: resolved.clone() };
         if cancel.load(Ordering::Relaxed) {
             return Ok(StageReport {
                 status: InstallStatus::Cancelled,
-                installed: Vec::new(), blocked: Vec::new(), failures: Vec::new(),
+                installed: Vec::new(), blocked: Vec::new(), blocked_mods: Vec::new(), failures: Vec::new(),
                 staging_path: String::new(), ready: false,
             });
         }
@@ -225,6 +241,9 @@ async fn pack_stage_curseforge(
         // Re-running the same ID is refused and recovery never treats a
         // previous private stage as a verified playable installation.
         let staged = stage_transaction(&root, &id, archive, &metadata, &resolved, &cancel)?;
+        pack_resolutions().lock().map_err(|_| "pack resolver cache unavailable")?
+            .insert(id.clone(), cached_resolution);
+        let blocked_mods = blocked_mods_for_ui(&resolved);
         let status = match staged.journal.state {
             TransactionState::Cancelled => InstallStatus::Cancelled,
             TransactionState::Failed => InstallStatus::Failed,
@@ -240,6 +259,7 @@ async fn pack_stage_curseforge(
             status,
             installed: staged.installed,
             blocked: staged.blocked,
+            blocked_mods,
             failures: staged.failures,
             staging_path: staged.staging_path.display().to_string(),
             ready: false,
@@ -294,6 +314,60 @@ async fn pack_import_restricted(
             Path::new(&local_path), &stage, approved, &AtomicBool::new(false),
         )
     }).await.map_err(|_| "restricted import worker failed".to_string())?
+}
+
+
+#[derive(Serialize)]
+struct ManualImportResponse {
+    installed: tl_pack::install::InstalledMod,
+    blocked_mods: Vec<BlockedMod>,
+}
+
+/// Incremental import uses the exact resolver snapshot created by staging.
+/// It verifies the archive identity, then passes the cached report to tl-pack;
+/// no full-pack CurseForge resolver call is made for an individual JAR.
+#[tauri::command]
+async fn pack_import_restricted_incremental(
+    archive_path: String,
+    operation_id: String,
+    project_id: u64,
+    file_id: u64,
+    local_path: String,
+) -> Result<ManualImportResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if operation_id.len() < 8 || operation_id.len() > 64
+            || !operation_id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        {
+            return Err("invalid staging operation ID".into());
+        }
+        let archive = Path::new(&archive_path);
+        if !archive.is_absolute() || !archive.is_file() {
+            return Err("source pack ZIP must be an existing absolute file".into());
+        }
+        let manifest = inspect_archive(archive).map_err(|e| e.to_string())?;
+        if !manifest.files.iter().any(|f| f.project_id == Some(project_id) && f.file_id == Some(file_id)) {
+            return Err("restricted mod does not belong to original pack manifest".into());
+        }
+        let cached = pack_resolutions().lock().map_err(|_| "pack resolver cache unavailable")?
+            .get(&operation_id).cloned()
+            .ok_or("staging resolver snapshot unavailable; stage this pack again")?;
+        if manifest.archive_sha256 != cached.archive_sha256 {
+            return Err("source archive differs from the staged resolver snapshot".into());
+        }
+        let root = isolated_data_dir(
+            &default_data_dir().map_err(|e| e.to_string())?.join("instances"),
+        ).map_err(|e| e.to_string())?;
+        let stage = root.join(format!("{operation_id}.staging"));
+        let installed = tl_pack::manual_import::import_restricted_mod_for_target(
+            Path::new(&local_path), &stage, &cached.report, project_id, file_id,
+            &AtomicBool::new(false),
+        )?;
+        let mut cache = pack_resolutions().lock().map_err(|_| "pack resolver cache unavailable")?;
+        let current = cache.get_mut(&operation_id).ok_or("staging resolver snapshot expired")?;
+        current.report.files.retain(|file| !(file.project_id == project_id && file.file_id == file_id));
+        let blocked_mods = blocked_mods_for_ui(&current.report);
+        Ok(ManualImportResponse { installed, blocked_mods })
+    }).await.map_err(|_| "incremental restricted import worker failed".to_string())?
 }
 
 /// Independently re-hash every staged mod using freshly resolved official
@@ -693,6 +767,7 @@ fn main() {
             pack_resolve,
             pack_stage_curseforge,
             pack_import_restricted,
+            pack_import_restricted_incremental,
             pack_staged_receipt,
             pack_install_official_forge,
             pack_import_installed_curseforge,
@@ -713,4 +788,50 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("failed to run tlauchcraft desktop");
+}
+
+
+#[cfg(test)]
+mod desktop_blocked_mod_tests {
+    use super::*;
+    use tl_pack::curseforge::CurseForgeFile;
+
+    fn file(availability: FileAvailability, name: Option<&str>) -> CurseForgeFile {
+        CurseForgeFile {
+            project_id: 101, file_id: 202, required: true,
+            file_name: name.map(str::to_owned), download_url: None,
+            project_page_url: Some("https://www.curseforge.com/minecraft/mc-mods/example".into()),
+            sha1: (availability == FileAvailability::NeedsManualDownload).then(|| "a".repeat(40)),
+            expected_size: (availability == FileAvailability::NeedsManualDownload).then_some(128),
+            availability, reason: "provider restriction".into(), dependencies: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn needs_manual_download_is_exposed_with_verified_import_enabled() {
+        let report = CurseForgeResolveReport {
+            files: vec![file(FileAvailability::NeedsManualDownload, Some("example.jar"))],
+            resolved_count: 0, needs_action_count: 1, dependency_actions: Vec::new(), ready: false,
+        };
+        let blocked = blocked_mods_for_ui(&report);
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].availability, FileAvailability::NeedsManualDownload);
+        assert!(blocked[0].can_manual_import);
+        assert_eq!(blocked[0].file_name.as_deref(), Some("example.jar"));
+        assert!(blocked[0].project_page_url.as_deref().unwrap().starts_with("https://www.curseforge.com/"));
+    }
+
+    #[test]
+    fn metadata_denied_403_is_exposed_but_manual_import_stays_disabled() {
+        let report = CurseForgeResolveReport {
+            files: vec![file(FileAvailability::MetadataDenied403, None)],
+            resolved_count: 0, needs_action_count: 1, dependency_actions: Vec::new(), ready: false,
+        };
+        let blocked = blocked_mods_for_ui(&report);
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].availability, FileAvailability::MetadataDenied403);
+        assert!(!blocked[0].can_manual_import);
+        assert!(blocked[0].file_name.is_none());
+        assert!(blocked[0].project_page_url.is_some());
+    }
 }
