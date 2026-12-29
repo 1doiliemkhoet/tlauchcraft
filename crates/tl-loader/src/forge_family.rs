@@ -374,15 +374,19 @@ mod tests {
 
     #[test]
     fn official_47410_installer_fixtures_match_all_release_pins() {
-        let profile = include_str!("../tests/fixtures/forge_1201_47410_official_profile.json");
+        let profile = include_str!("../tests/fixtures/forge_1201_47410_official_profile.json")
+            .replace("\r\n", "\n");
         let derived: Value = serde_json::from_str(include_str!(
             "../tests/fixtures/forge_1201_47410_official_version.json"
         ))
         .unwrap();
         let release = reviewed_forge_release("1.20.1", "47.4.10").unwrap();
-        let audit = release.verify_metadata(profile, &derived);
-        assert!(audit.is_ok(), "unexpected Forge metadata audit failure: {audit:?}");
-        let plan = release.client_blueprint(profile, &derived).unwrap();
+        let audit = release.verify_metadata(&profile, &derived);
+        assert!(
+            audit.is_ok(),
+            "unexpected Forge metadata audit failure: {audit:?}"
+        );
+        let plan = release.client_blueprint(&profile, &derived).unwrap();
         assert_eq!(plan.steps.len(), 6);
         assert_eq!(plan.steps[0].jar, "net.minecraftforge:installertools:1.4.1");
         assert_eq!(plan.steps[1].jar, "net.minecraftforge:installertools:1.4.1");
