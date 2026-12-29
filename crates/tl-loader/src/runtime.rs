@@ -350,15 +350,13 @@ impl VerifiedProcessorExecution {
         ];
         if request.minecraft_version != key.mc_version
             || request.processors.len() != expected_graph.len()
-            || !request
-                .processors
-                .iter()
-                .zip(expected_graph)
-                .all(|(processor, (coordinate, main_class, marker))| {
+            || !request.processors.iter().zip(expected_graph).all(
+                |(processor, (coordinate, main_class, marker))| {
                     processor.executable.coordinate == coordinate
                         && processor.main_class == main_class
                         && processor.arguments.iter().any(|arg| arg == marker)
-                })
+                },
+            )
         {
             return Err(LoaderError::InvalidMetadata(
                 "processor request does not match the pinned Forge 1.20.1 client graph".into(),
@@ -1470,11 +1468,15 @@ mod tests {
         let contents = [
             ("generated/client-slim.jar", b"slim fixture".as_slice()),
             ("generated/client-extra.jar", b"extra fixture".as_slice()),
-            ("generated/client-patched.jar", b"patched fixture".as_slice()),
+            (
+                "generated/client-patched.jar",
+                b"patched fixture".as_slice(),
+            ),
         ];
-        let pins: Vec<(&str, String)> = contents.iter().map(|(path, bytes)| {
-            ((*path), format!("{:x}", Sha1::digest(bytes)))
-        }).collect();
+        let pins: Vec<(&str, String)> = contents
+            .iter()
+            .map(|(path, bytes)| ((*path), format!("{:x}", Sha1::digest(bytes))))
+            .collect();
         for (path, bytes) in contents {
             fs::write(root.join(path), bytes).unwrap();
         }
@@ -1519,9 +1521,12 @@ mod tests {
         );
         key = cache_test_key("47.4.10");
         key.forge_version = "47.4.9".into();
-        assert!(VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
-            &request, &root, &key
-        ).is_err());
+        assert!(
+            VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
+                &request, &root, &key
+            )
+            .is_err()
+        );
         key = cache_test_key("47.4.10");
         key.processor_graph_digest = "0000000000000000000000000000000000000000".into();
         assert!(VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
@@ -1554,15 +1559,27 @@ mod tests {
             .unwrap();
         assert!(status.success());
         let pins = [
-            ("generated/client-slim.jar", "0000000000000000000000000000000000000000"),
-            ("generated/client-extra.jar", "0000000000000000000000000000000000000000"),
-            ("generated/client-patched.jar", "0000000000000000000000000000000000000000"),
+            (
+                "generated/client-slim.jar",
+                "0000000000000000000000000000000000000000",
+            ),
+            (
+                "generated/client-extra.jar",
+                "0000000000000000000000000000000000000000",
+            ),
+            (
+                "generated/client-patched.jar",
+                "0000000000000000000000000000000000000000",
+            ),
         ];
         let request = cache_test_request(&target, &pins);
         let key = cache_test_key("47.4.10");
-        assert!(VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
-            &request, &junction, &key
-        ).is_err());
+        assert!(
+            VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
+                &request, &junction, &key
+            )
+            .is_err()
+        );
 
         let output_target = root.join("output-target");
         let output_cache = root.join("output-cache");
