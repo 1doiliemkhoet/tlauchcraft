@@ -145,7 +145,7 @@ fn start_session_inner(config: SessionConfig, allow_loopback: bool) -> SkinResul
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
     let root = format!("http://{}:{}/", address.ip(), address.port());
-    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let token = random_session_token()?;
     let storage_dir = std::env::temp_dir().join(format!("tl-lan-skins-{}", Uuid::new_v4()));
     fs::create_dir_all(&storage_dir)?;
     let shared = Arc::new(Shared {
@@ -196,6 +196,26 @@ pub fn register_host_skin(session: &SkinSession, model: SkinModel, png: &[u8]) -
     session.register_host_skin(model, png)
 }
 pub fn stop_session(session: &SkinSession) { session.stop_session(); }
+
+fn random_session_token() -> SkinResult<String> {
+    let mut bytes = [0u8; 32];
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(algorithm: *mut core::ffi::c_void, buffer: *mut u8, length: u32, flags: u32) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        // SAFETY: CNG writes exactly 32 random bytes into this valid buffer.
+        let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), bytes.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        if status != 0 { return Err(SkinServiceError::Io(format!("Windows CNG RNG failed: {status:#x}"))); }
+    }
+    #[cfg(not(windows))]
+    { fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?; }
+    let mut token = String::with_capacity(64);
+    for byte in bytes { use std::fmt::Write as _; write!(&mut token, "{byte:02x}").expect("String write cannot fail"); }
+    Ok(token)
+}
 
 fn validate_username(username: &str) -> Result<(), String> {
     if !(3..=16).contains(&username.len())
