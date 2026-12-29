@@ -203,17 +203,34 @@ pub async fn server_start(app: AppHandle, state: State<'_, ServerOpsState>, serv
     let p = paths(&app, &server_id)?;
     let plan = build_forge_1201_plan(&p.server_pack, None).map_err(map_core_error)?;
     let manager = manager_for(&state, &server_id)?;
-    let manager_for_thread = manager.clone();
-    let app_for_thread = app.clone();
+    {
+        let mut statuses = state.statuses.lock().map_err(|_| "SERVER_STATUS_LOCK: poisoned".to_string())?;
+        let current = statuses.get(&server_id).copied().unwrap_or_else(|| manager.lock().map(|m| m.state()).unwrap_or(ProcessState::Crashed));
+        if current != ProcessState::Stopped {
+            return Err(format!("SERVER_START: cannot start while state is {current}"));
+        }
+        statuses.insert(server_id.clone(), ProcessState::Starting);
+    }
+    let _ = app.emit("server:state-changed", ServerStateEvent {
+        server_id: server_id.clone(), from: ProcessState::Stopped, to: ProcessState::Starting
+    });
     let state_for_thread = state.inner().clone();
+    let app_for_thread = app.clone();
     let id = server_id.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut m = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?;
-        let result = m.start(&plan.java.executable, &plan.args, &plan.working_directory, ProcessOptions::default());
-        drop(m);
-        collect_events(app_for_thread, state_for_thread, id, manager_for_thread);
-        result.map_err(|e| format!("SERVER_START: {e}"))
-    }).await.map_err(|e| format!("SERVER_START_WORKER: {e}"))?
+        let result = match manager.lock() {
+            Ok(mut m) => m.start(&plan.java.executable, &plan.args, &plan.working_directory, ProcessOptions::default())
+                .map_err(|e| format!("SERVER_START: {e}")),
+            Err(_) => Err("SERVER_STATE_LOCK: poisoned".into()),
+        };
+        let actual = manager.lock().map(|m| m.state()).unwrap_or(ProcessState::Crashed);
+        if let Ok(mut statuses) = state_for_thread.statuses.lock() {
+            statuses.insert(id.clone(), actual);
+        }
+        collect_events(app_for_thread, state_for_thread, id, manager);
+        result
+    });
+    Ok(())
 }
 #[tauri::command]
 pub async fn server_stop(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String) -> Result<(), String> {
