@@ -187,7 +187,7 @@ fn cleanup_managed_lan_configs(profile_ids: &HashSet<Uuid>) -> Result<(),String>
         if !config.is_file() { continue; }
         let model=library.selection(instance.profile_id,Some(instance.id))
             .or_else(||library.selection(instance.profile_id,None))
-            .map(|s|s.model).unwrap_or(Model::Classic);
+            .map(|s|s.model.clone()).unwrap_or(Model::Classic);
         configure_forge_local(&game_dir,&model).map_err(|e|format!("LAN stopped, but failed to reset managed skin config for instance {}: {e}",instance.id))?;
     }
     Ok(())
@@ -315,7 +315,7 @@ pub fn sync_launch_config(profile:&OfflineProfile,instance:&GameInstance,dir:&Pa
     let library=open_library()?;
     let model=library.selection(profile.id,Some(instance.id))
         .or_else(||library.selection(profile.id,None))
-        .map(|selection|selection.model).unwrap_or(Model::Classic);
+        .map(|selection|selection.model.clone()).unwrap_or(Model::Classic);
     configure_forge(dir,&model,lan_root).map_err(|e|e.to_string())
 }
 
