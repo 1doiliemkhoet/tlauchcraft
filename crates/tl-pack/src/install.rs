@@ -157,6 +157,20 @@ fn is_transient_http_status(status: u16) -> bool {
     matches!(status, 429 | 502 | 503 | 504)
 }
 
+/// Wait for a bounded retry delay while observing cancellation at 25 ms intervals.
+fn cancellable_backoff(delay: Duration, cancelled: &AtomicBool) -> bool {
+    let deadline = Instant::now() + delay;
+    while Instant::now() < deadline {
+        if cancelled.load(Ordering::Relaxed) {
+            return false;
+        }
+        std::thread::sleep(
+            Duration::from_millis(25).min(deadline.saturating_duration_since(Instant::now())),
+        );
+    }
+    !cancelled.load(Ordering::Relaxed)
+}
+
 /// Retry only safe anonymous GET requests with a bounded attempt count.
 /// SHA-1 mismatches, 403/404 and disk errors are never retried.
 fn fetch_verified_origin(
@@ -183,15 +197,8 @@ fn fetch_verified_origin(
         // Rebuild request per attempt; no body, cookies, credentials or redirects.
         // Wait in short slices so cancellation does not wait for the whole backoff.
         let delay = Duration::from_millis(200 * (attempt + 1));
-        let deadline = std::time::Instant::now() + delay;
-        while std::time::Instant::now() < deadline {
-            if cancelled.load(Ordering::Relaxed) {
-                return Err("cancelled".into());
-            }
-            std::thread::sleep(
-                Duration::from_millis(25)
-                    .min(deadline.saturating_duration_since(std::time::Instant::now())),
-            );
+        if !cancellable_backoff(delay, cancelled) {
+            return Err("cancelled".into());
         }
     }
     Err("mod download attempts exhausted".into())
@@ -679,6 +686,20 @@ mod tests {
         ] {
             assert!(build_cdn_request(&client, url).is_err(), "{url}");
         }
+    }
+
+    #[test]
+    fn retry_backoff_is_interruptible_by_cancellation() {
+        let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+        let signal = cancelled.clone();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            signal.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        assert!(!cancellable_backoff(Duration::from_secs(2), &cancelled));
+        worker.join().unwrap();
+        assert!(started.elapsed() < Duration::from_millis(500));
     }
 
     #[test]
