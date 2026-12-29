@@ -267,7 +267,7 @@ fn join_skin_service(root:&str,token:&str,profile:&OfflineProfile)->Result<Strin
 
 #[tauri::command]
 pub fn lan_skin_join_and_upload(
-    state: tauri::State<'_,LanSkinState>,
+    state: tauri::State<'_,std::sync::Arc<LanSkinState>>,
     skin_service_root:String,
     session_token:String,
     profile_id:String,
