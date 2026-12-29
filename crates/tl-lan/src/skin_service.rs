@@ -438,7 +438,10 @@ fn handle_connection(shared: &Arc<Shared>, remote: SocketAddr, stream: &mut TcpS
                 return Response::empty(409);
             }
             if registry.peers.len() >= MAX_PEERS { return Response::empty(413); }
-            let peer_id = random_session_token()?;
+            let peer_id = match random_session_token() {
+                Ok(peer_id) => peer_id,
+                Err(_) => return Response::empty(503),
+            };
             registry.usernames.insert(request.offline_username.to_ascii_lowercase(), peer_id.clone());
             registry.peers.insert(peer_id.clone(), Peer { username: request.offline_username, remote_ip });
             Response::json(201, serde_json::to_value(JoinResponse { peer_id, skin_service_root: shared.root.clone() }).unwrap())
