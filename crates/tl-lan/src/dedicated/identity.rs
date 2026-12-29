@@ -94,7 +94,14 @@ pub fn list_players(paths: &DedicatedServerPaths) -> Result<Vec<OfflinePlayer>> 
     }
 
     let mut names = HashMap::new();
-    for file in [paths.metadata.join("players.json"), root.join("usercache.json")] {
+    let metadata_dir = paths.metadata.clone();
+    let metadata_is_safe = !super::safe_fs::path_is_link_or_reparse(&metadata_dir)?
+        && metadata_dir.is_dir()
+        && fs::canonicalize(&metadata_dir).map(|path| path.starts_with(&root)).unwrap_or(false);
+    let metadata_file = if metadata_is_safe { Some(metadata_dir.join("players.json")) } else { None };
+    let mut metadata_files = vec![root.join("usercache.json")];
+    if let Some(file) = metadata_file { metadata_files.push(file); }
+    for file in metadata_files {
         if super::safe_fs::path_is_link_or_reparse(&file)? {
             continue;
         }
