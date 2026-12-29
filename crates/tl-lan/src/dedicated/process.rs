@@ -631,7 +631,7 @@ mod tests {
         let mut manager = DedicatedServerManager::new();
         assert!(matches!(manager.send_command("say hi"), Err(ProcessError::InvalidState(ProcessState::Stopped))));
         manager.simulate_running_for_test();
-        for command in ["", "  ", "say\\nstop", "say\\0hi", "say\\rhi", "say\\thi"] {
+        for command in ["", "  ", "say\nstop", "say\0hi", "say\rhi", "say\thi"] {
             assert!(matches!(manager.send_command(command), Err(ProcessError::InvalidCommand(_))), "{command:?}");
         }
         assert!(matches!(manager.send_command(&"x".repeat(513)), Err(ProcessError::InvalidCommand(_))));
