@@ -1,0 +1,213 @@
+use super::{
+    error::{DedicatedServerError, Result},
+    safe_fs::path_is_link_or_reparse,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DedicatedServerManifest {
+    pub schema_version: u32,
+    pub server_id: String,
+    pub display_name: String,
+    pub minecraft_version: String,
+    pub loader: String,
+    pub created_unix_ms: u128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DedicatedServerPaths {
+    pub root: PathBuf,
+    pub manifest: PathBuf,
+    pub server_pack: PathBuf,
+    pub runtime: PathBuf,
+    pub world: PathBuf,
+    pub logs: PathBuf,
+    pub backups: PathBuf,
+    pub metadata: PathBuf,
+}
+
+pub fn validate_server_id(value: &str) -> Result<()> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(DedicatedServerError::InvalidConfiguration(
+            "server_id must be 1-64 ASCII letters, digits, '-' or '_'".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn reject_link(path: &Path) -> Result<()> {
+    if path_is_link_or_reparse(path)? {
+        return Err(DedicatedServerError::InvalidConfiguration(format!(
+            "reparse/symlink path rejected: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Creates a server tree under a dedicated root, never under the client instances directory.
+/// The instance directory is created with create_dir (not create_dir_all), so an existing
+/// server or a pre-planted link is never silently reused.
+pub fn create_instance(
+    dedicated_root: &Path,
+    server_id: &str,
+    display_name: &str,
+) -> Result<DedicatedServerPaths> {
+    validate_server_id(server_id)?;
+    if display_name.trim().is_empty()
+        || display_name.len() > 128
+        || display_name.chars().any(char::is_control)
+    {
+        return Err(DedicatedServerError::InvalidConfiguration(
+            "display_name must be 1-128 printable characters".into(),
+        ));
+    }
+    fs::create_dir_all(dedicated_root)?;
+    reject_link(dedicated_root)?;
+    let base = fs::canonicalize(dedicated_root)?;
+    let root = base.join(server_id);
+    if root.exists() {
+        return Err(DedicatedServerError::InstanceExists(server_id.into()));
+    }
+    fs::create_dir(&root)?;
+    let paths = DedicatedServerPaths {
+        manifest: root.join("server.json"),
+        server_pack: root.join("server-pack"),
+        runtime: root.join("runtime"),
+        world: root.join("world"),
+        logs: root.join("logs"),
+        backups: root.join("backups"),
+        metadata: root.join("metadata"),
+        root,
+    };
+    let create_result = (|| -> Result<()> {
+        for dir in [
+            &paths.server_pack,
+            &paths.runtime,
+            &paths.world,
+            &paths.logs,
+            &paths.backups,
+            &paths.metadata,
+        ] {
+            fs::create_dir(dir)?;
+        }
+        let created = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| DedicatedServerError::Io(e.to_string()))?
+            .as_millis();
+        let manifest = DedicatedServerManifest {
+            schema_version: 1,
+            server_id: server_id.into(),
+            display_name: display_name.into(),
+            minecraft_version: "1.20.1".into(),
+            loader: "forge".into(),
+            created_unix_ms: created,
+        };
+        let bytes = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| DedicatedServerError::InvalidConfiguration(e.to_string()))?;
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&paths.manifest)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = create_result {
+        let _ = fs::remove_dir_all(&paths.root);
+        return Err(error);
+    }
+    Ok(paths)
+}
+
+pub fn open_instance(dedicated_root: &Path, server_id: &str) -> Result<DedicatedServerPaths> {
+    validate_server_id(server_id)?;
+    reject_link(dedicated_root)?;
+    let base = fs::canonicalize(dedicated_root)?;
+    let instance_path = base.join(server_id);
+    reject_link(&instance_path)?;
+    let root = fs::canonicalize(&instance_path)?;
+    if !root.starts_with(&base) || !root.is_dir() {
+        return Err(DedicatedServerError::InvalidConfiguration(
+            "server root escaped dedicated-servers".into(),
+        ));
+    }
+    reject_link(&root)?;
+    let manifest_path = root.join("server.json");
+    reject_link(&manifest_path)?;
+    let manifest: DedicatedServerManifest = serde_json::from_slice(&fs::read(&manifest_path)?)
+        .map_err(|e| DedicatedServerError::InvalidConfiguration(e.to_string()))?;
+    if manifest.server_id != server_id || manifest.schema_version != 1 {
+        return Err(DedicatedServerError::InvalidConfiguration(
+            "server.json identity/schema mismatch".into(),
+        ));
+    }
+    let paths = DedicatedServerPaths {
+        manifest: manifest_path,
+        server_pack: root.join("server-pack"),
+        runtime: root.join("runtime"),
+        world: root.join("world"),
+        logs: root.join("logs"),
+        backups: root.join("backups"),
+        metadata: root.join("metadata"),
+        root,
+    };
+    for path in [
+        &paths.server_pack,
+        &paths.runtime,
+        &paths.world,
+        &paths.logs,
+        &paths.backups,
+        &paths.metadata,
+    ] {
+        reject_link(path)?;
+        if !path.is_dir() {
+            return Err(DedicatedServerError::InvalidConfiguration(format!(
+                "missing server directory: {}",
+                path.display()
+            )));
+        }
+    }
+    Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn creates_isolated_directory_layout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = create_instance(tmp.path(), "server_01", "Forge server").unwrap();
+        for dir in [
+            &p.server_pack,
+            &p.runtime,
+            &p.world,
+            &p.logs,
+            &p.backups,
+            &p.metadata,
+        ] {
+            assert!(dir.is_dir());
+        }
+        assert!(p.manifest.is_file());
+        assert!(open_instance(tmp.path(), "server_01").is_ok());
+        assert!(create_instance(tmp.path(), "server_01", "duplicate").is_err());
+    }
+    #[test]
+    fn rejects_unsafe_ids() {
+        let too_long = "x".repeat(65);
+        for id in ["../client", "C:\\server", "", "a/b", too_long.as_str()] {
+            assert!(validate_server_id(id).is_err(), "{id}");
+        }
+    }
+}
