@@ -18,7 +18,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex, OnceLock,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,13 +93,14 @@ fn copy_verify<R: Read>(
     expected_size: u64,
     expected_sha1: Option<&str>,
     cancelled: &AtomicBool,
-) -> Result<(String, u64), String> {
+) -> Result<(String, u64, u128), String> {
     if expected_size == 0 || expected_size > MAX_MOD_BYTES {
         return Err("invalid declared file size".into());
     }
     let mut sha1 = Sha1::new();
     let mut sha256 = Sha256::new();
     let mut total = 0u64;
+    let mut hash_time = Duration::ZERO;
     let mut buf = [0u8; 64 * 1024];
     loop {
         if cancelled.load(Ordering::Relaxed) {
@@ -117,8 +118,10 @@ fn copy_verify<R: Read>(
         }
         out.write_all(&buf[..count])
             .map_err(|_| "disk write failed")?;
+        let hash_started = Instant::now();
         sha1.update(&buf[..count]);
         sha256.update(&buf[..count]);
+        hash_time += hash_started.elapsed();
     }
     if total != expected_size {
         return Err("download size mismatch".into());
@@ -132,7 +135,7 @@ fn copy_verify<R: Read>(
         }
     }
     out.sync_all().map_err(|_| "disk flush failed")?;
-    Ok((format!("{:x}", sha256.finalize()), total))
+    Ok((format!("{:x}", sha256.finalize()), total, hash_time.as_micros()))
 }
 
 /// Construct a completely anonymous CDN request. The key is deliberately
@@ -200,7 +203,7 @@ fn download_file(
     entry: &CurseForgeFile,
     stage: &Path,
     cancelled: &AtomicBool,
-) -> Result<InstalledMod, String> {
+) -> Result<(InstalledMod, u128), String> {
     if cancelled.load(Ordering::Relaxed) {
         return Err("cancelled".into());
     }
@@ -252,18 +255,18 @@ fn download_file(
     );
     drop(out);
     match result {
-        Ok((actual_sha256, bytes)) => {
+        Ok((actual_sha256, bytes, hash_time_us)) => {
             fs::rename(&part, &destination).map_err(|_| {
                 let _ = fs::remove_file(&part);
                 "atomic mod rename failed"
             })?;
-            Ok(InstalledMod {
+            Ok((InstalledMod {
                 project_id: entry.project_id,
                 file_id: entry.file_id,
                 relative_path,
                 actual_sha256,
                 bytes,
-            })
+            }, hash_time_us))
         }
         Err(err) => {
             let _ = fs::remove_file(&part);
@@ -342,6 +345,22 @@ pub fn stage_curseforge_downloads(
     new_staging: &Path,
     cancelled: &AtomicBool,
 ) -> Result<StageReport, PackError> {
+    let mut metrics = crate::metrics::ImportMetrics::default();
+    stage_curseforge_downloads_with_metrics(
+        archive, metadata, resolved, new_staging, cancelled, &mut metrics,
+    )
+}
+
+/// Instrumented staging entry point. Metrics are advisory and do not influence
+/// any checksum, cancellation, or READY decision.
+pub fn stage_curseforge_downloads_with_metrics(
+    archive: &Path,
+    metadata: &PackMetadata,
+    resolved: &CurseForgeResolveReport,
+    new_staging: &Path,
+    cancelled: &AtomicBool,
+    metrics: &mut crate::metrics::ImportMetrics,
+) -> Result<StageReport, PackError> {
     if metadata.source != crate::PackSource::CurseforgeZip {
         return Err(PackError::Unsupported("not a CurseForge export".into()));
     }
@@ -404,7 +423,14 @@ pub fn stage_curseforge_downloads(
         }
     }
     // ZIP integrity and override extraction happen before any remote requests.
+    let stage_started = Instant::now();
     crate::stage_overrides(archive, metadata, new_staging)?;
+    metrics.record_phase(
+        crate::metrics::ImportPhase::Stage,
+        stage_started.elapsed(),
+        metadata.uncompressed_bytes,
+        metadata.archive_entries as u64,
+    );
     let mods = new_staging.join("mods");
     fs::create_dir_all(&mods)?;
     let mut installed = Vec::new();
@@ -473,15 +499,34 @@ pub fn stage_curseforge_downloads(
         });
     }
 
+    let download_started = Instant::now();
     let results = download_files_bounded(&downloadable, new_staging, cancelled);
+    let download_elapsed = download_started.elapsed();
+    let mut hash_time_us = 0u128;
     let mut was_cancelled = cancelled.load(Ordering::Relaxed);
     for (file, result) in downloadable.iter().zip(results) {
         match result {
-            Ok(item) => installed.push(item),
+            Ok((item, hash_us)) => {
+                hash_time_us = hash_time_us.saturating_add(hash_us);
+                installed.push(item);
+            },
             Err(error) if error == "cancelled" => was_cancelled = true,
             Err(error) => failures.push(format!("{}:{} {error}", file.project_id, file.file_id)),
         }
     }
+    let downloaded_bytes = installed.iter().map(|item| item.bytes).sum::<u64>();
+    metrics.record_phase(
+        crate::metrics::ImportPhase::Download,
+        download_elapsed,
+        downloaded_bytes,
+        installed.len() as u64,
+    );
+    metrics.record_phase(
+        crate::metrics::ImportPhase::Hash,
+        Duration::from_micros(hash_time_us.min(u64::MAX as u128) as u64),
+        downloaded_bytes,
+        installed.len() as u64,
+    );
     if was_cancelled {
         return Ok(StageReport {
             status: InstallStatus::Cancelled,
@@ -711,7 +756,7 @@ mod tests {
         let mut out = tempfile::tempfile().unwrap();
         let cancel = AtomicBool::new(false);
         let hash = format!("{:x}", Sha1::digest(sample));
-        let (sha256, count) = copy_verify(
+        let (sha256, count, hash_time_us) = copy_verify(
             Cursor::new(sample),
             &mut out,
             sample.len() as u64,
@@ -721,6 +766,7 @@ mod tests {
         .unwrap();
         assert_eq!(count, sample.len() as u64);
         assert_eq!(sha256.len(), 64);
+        assert!(hash_time_us <= u128::MAX);
     }
     #[test]
     fn rejects_corruption_and_truncation() {
