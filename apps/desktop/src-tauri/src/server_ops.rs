@@ -216,16 +216,26 @@ pub async fn server_start(app: AppHandle, state: State<'_, ServerOpsState>, serv
     }).await.map_err(|e| format!("SERVER_START_WORKER: {e}"))?
 }
 #[tauri::command]
-pub fn server_stop(state: State<'_, ServerOpsState>, server_id: String) -> Result<(), String> {
+pub async fn server_stop(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String) -> Result<(), String> {
     let manager = manager_for(&state, &server_id)?;
-    manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?.stop_gracefully().map_err(|e| format!("SERVER_STOP: {e}"))
+    {
+        let mut statuses = state.statuses.lock().map_err(|_| "SERVER_STATUS_LOCK: poisoned".to_string())?;
+        statuses.insert(server_id.clone(), ProcessState::Stopping);
+    }
+    let _ = app.emit("server:state-changed", serde_json::json!({"server_id":server_id,"state":"Stopping"}));
+    let state_clone = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?
+            .stop_gracefully().map_err(|e| format!("SERVER_STOP: {e}"));
+        let actual = manager.lock().map(|m| m.state()).unwrap_or(ProcessState::Crashed);
+        if let Ok(mut statuses) = state_clone.statuses.lock() { statuses.insert(server_id, actual); }
+        result
+    }).await.map_err(|e| format!("SERVER_STOP_WORKER: {e}"))?
 }
 #[tauri::command]
 pub fn server_send_command(state: State<'_, ServerOpsState>, server_id: String, command: String) -> Result<(), String> {
     validate_server_id(&server_id).map_err(|e| format!("INVALID_SERVER_ID: {e}"))?;
-    if command.len() > 512 || command.chars().any(|c| c.is_control() && c != '\t') {
-        return Err("INVALID_COMMAND: command must be at most 512 bytes and contain no control/newline characters".into());
-    }
+    validate_console_input(&command)?;
     let manager = manager_for(&state, &server_id)?;
     manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?.send_command(&command).map_err(|e| format!("SERVER_COMMAND: {e}"))
 }
