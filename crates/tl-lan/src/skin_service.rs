@@ -77,7 +77,7 @@ struct Registry {
     ram_bytes: usize,
 }
 struct Shared {
-    token: String,
+    token: Mutex<Option<String>>,
     bind_ip: Ipv4Addr,
     root: String,
     host_username: String,
@@ -117,6 +117,9 @@ impl SkinSession {
             if let Some(handle) = worker.take() {
                 let _ = handle.join();
             }
+        }
+        if let Ok(mut token) = self.shared.token.lock() {
+            token.take();
         }
         if let Ok(mut registry) = self.shared.registry.lock() {
             registry.peers.clear();
@@ -172,7 +175,7 @@ fn start_session_inner(config: SessionConfig, allow_loopback: bool) -> SkinResul
     let storage_dir = std::env::temp_dir().join(format!("tl-lan-skins-{}", random_session_token()?));
     fs::create_dir_all(&storage_dir)?;
     let shared = Arc::new(Shared {
-        token: token.clone(),
+        token: Mutex::new(Some(token.clone())),
         bind_ip: config.bind_ip,
         root: root.clone(),
         host_username: config.host_username.clone(),
@@ -417,7 +420,12 @@ fn handle_connection(shared: &Arc<Shared>, remote: SocketAddr, stream: &mut TcpS
     }
     match (method, path) {
         ("POST", "/api/v1/session/join") => {
-            if headers.get("x-session-token").map(String::as_str) != Some(shared.token.as_str()) {
+            let token_valid = shared
+                .token
+                .lock()
+                .map(|token| token.as_deref() == headers.get("x-session-token").map(String::as_str))
+                .unwrap_or(false);
+            if !token_valid {
                 return Response::empty(401);
             }
             let request: JoinRequest = match serde_json::from_slice(&body) { Ok(v) => v, Err(_) => return Response::empty(400) };
@@ -436,8 +444,12 @@ fn handle_connection(shared: &Arc<Shared>, remote: SocketAddr, stream: &mut TcpS
             Response::json(201, serde_json::to_value(JoinResponse { peer_id, skin_service_root: shared.root.clone() }).unwrap())
         }
         ("POST", "/api/v1/skins") => {
-            let token = headers.get("x-session-token").map(String::as_str);
-            if token != Some(shared.token.as_str()) {
+            let token_valid = shared
+                .token
+                .lock()
+                .map(|token| token.as_deref() == headers.get("x-session-token").map(String::as_str))
+                .unwrap_or(false);
+            if !token_valid {
                 return Response::empty(401);
             }
             let peer_id = match headers.get("x-peer-id") {
