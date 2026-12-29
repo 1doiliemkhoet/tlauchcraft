@@ -84,7 +84,6 @@ fn download_http_client() -> Result<&'static reqwest::blocking::Client, String> 
 /// A conservative fixed cap; result ordering is restored to manifest order.
 const MAX_PARALLEL_MOD_DOWNLOADS: usize = 4;
 
-
 /// Validate the transfer using official size and SHA-1 when available.
 /// A computed SHA-256 is recorded even when upstream publishes no hash.
 fn copy_verify<R: Read>(
@@ -189,9 +188,10 @@ fn fetch_verified_origin(
             if cancelled.load(Ordering::Relaxed) {
                 return Err("cancelled".into());
             }
-            std::thread::sleep(Duration::from_millis(25).min(
-                deadline.saturating_duration_since(std::time::Instant::now()),
-            ));
+            std::thread::sleep(
+                Duration::from_millis(25)
+                    .min(deadline.saturating_duration_since(std::time::Instant::now())),
+            );
         }
     }
     Err("mod download attempts exhausted".into())
@@ -289,11 +289,7 @@ where
         return Vec::new();
     }
     let next = AtomicUsize::new(0);
-    let results = Mutex::new(
-        (0..items.len())
-            .map(|_| None)
-            .collect::<Vec<Option<R>>>(),
-    );
+    let results = Mutex::new((0..items.len()).map(|_| None).collect::<Vec<Option<R>>>());
     let workers = max_workers.max(1).min(items.len());
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -630,7 +626,10 @@ mod tests {
             active.fetch_sub(1, Ordering::SeqCst);
             item * 2
         });
-        assert_eq!(results, (0..32usize).map(|item| item * 2).collect::<Vec<_>>());
+        assert_eq!(
+            results,
+            (0..32usize).map(|item| item * 2).collect::<Vec<_>>()
+        );
         assert!(peak.load(Ordering::SeqCst) <= 3);
         assert!(peak.load(Ordering::SeqCst) > 1);
     }
