@@ -57,6 +57,8 @@ pub struct TransactionResult {
     pub staging_path: PathBuf,
     pub installed: Vec<crate::install::InstalledMod>,
     pub blocked: Vec<String>,
+    #[serde(default)]
+    pub blocked_mods: Vec<crate::install::BlockedMod>,
     pub failures: Vec<String>,
     pub ready: bool,
 }
@@ -241,6 +243,7 @@ pub fn stage_transaction(
             status,
             installed: done,
             blocked: unavailable,
+            blocked_mods: blocked_details,
             failures: errors,
             ..
         }) => {
@@ -268,6 +271,7 @@ pub fn stage_transaction(
         staging_path: stage,
         installed,
         blocked,
+        blocked_mods: blocked_details,
         failures,
         ready: false,
     })
@@ -287,6 +291,8 @@ pub struct UniversalTransactionResult {
     pub staging_path: PathBuf,
     pub verified: Vec<VerifiedStagedFile>,
     pub blocked: Vec<String>,
+    #[serde(default)]
+    pub blocked_mods: Vec<crate::install::BlockedMod>,
     pub failures: Vec<String>,
     /// Staging, even when complete, never certifies a loader or instance.
     pub ready: bool,
@@ -332,6 +338,7 @@ pub fn stage_universal_transaction(
                     })
                     .collect(),
                 blocked: report.blocked,
+                blocked_mods: report.blocked_mods,
                 failures: report.failures,
                 ready: false,
             })
@@ -404,6 +411,7 @@ pub fn stage_universal_transaction(
                 staging_path: stage,
                 verified,
                 blocked,
+                blocked_mods: Vec::new(),
                 failures,
                 ready: false,
             })
