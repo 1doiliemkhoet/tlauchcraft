@@ -442,7 +442,7 @@ pub fn validate_skin_service_root(root: &str) -> crate::Result<()> {
     parse_private_lan_skin_root(root).map(|_| ())
 }
 
-/// A prepared Guest -> Host upload. The bearer token is intentionally private and this
+/// A prepared Guest -> Host upload. The session token is intentionally private and this
 /// type does not implement Debug, so accidental diagnostic formatting cannot expose it.
 pub struct PreparedSkinUpload<'a> {
     endpoint: LanSkinEndpoint,
@@ -480,6 +480,12 @@ impl PreparedSkinUpload<'_> {
 
     pub fn png_bytes(&self) -> &[u8] {
         self.png_bytes
+    }
+
+    /// Write the prepared HTTP request, including its session token.
+    /// Callers must never log or persist the serialized request.
+    pub fn write_http_request(&self, writer: &mut impl Write) -> crate::Result<()> {
+        write_skin_upload_request(writer, self)
     }
 }
 
@@ -536,7 +542,7 @@ fn write_skin_upload_request(
 ) -> crate::Result<()> {
     let host = format!("{}:{}", request.endpoint.ip, request.endpoint.port);
     let headers = format!(
-        "POST /api/v1/skins HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nX-Peer-Id: {}\r\nX-Offline-Username: {}\r\nX-Skin-Model: {}\r\nX-Skin-SHA256: {}\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST /api/v1/skins HTTP/1.1\r\nHost: {host}\r\nX-Session-Token: {}\r\nX-Peer-Id: {}\r\nX-Offline-Username: {}\r\nX-Skin-Model: {}\r\nX-Skin-Sha256: {}\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         request.session_token,
         request.peer_id,
         request.offline_username,
@@ -558,7 +564,7 @@ fn send_prepared_skin_upload(request: &PreparedSkinUpload<'_>) -> crate::Result<
     stream.set_read_timeout(Some(LAN_SKIN_HTTP_TIMEOUT))?;
     stream.set_write_timeout(Some(LAN_SKIN_HTTP_TIMEOUT))?;
 
-    write_skin_upload_request(&mut stream, request)?;
+    request.write_http_request(&mut stream)?;
 
     // Bound the response headers; no response body is needed by this client adapter.
     let mut response = BufReader::new(stream).take((MAX_HTTP_RESPONSE_HEAD + 1) as u64);
@@ -738,43 +744,4 @@ pub fn configure_forge(
 /// Backwards-compatible local-only helper. It also strips a previous LAN source/root.
 pub fn configure_forge_local(game_dir: &Path, model: &Model) -> crate::Result<()> {
     configure_forge(game_dir, model, None)
-}
-
-#[cfg(test)]
-mod lan_upload_request_tests {
-    use super::*;
-
-    #[test]
-    fn post_request_contains_contract_headers_and_exact_png_body() {
-        let png = b"validated-png-fixture";
-        let request = PreparedSkinUpload {
-            endpoint: LanSkinEndpoint {
-                ip: Ipv4Addr::new(192, 168, 1, 42),
-                port: 8765,
-            },
-            offline_username: "GuestPlayer",
-            skin_model: "slim",
-            skin_sha256: "sha256-fixture".into(),
-            session_token: "opaque-session-token",
-            peer_id: "peer-guest-01",
-            png_bytes: png,
-        };
-        let mut wire = Vec::new();
-        write_skin_upload_request(&mut wire, &request).unwrap();
-
-        let boundary = wire
-            .windows(4)
-            .position(|window| window == b"\r\n\r\n")
-            .expect("HTTP header terminator");
-        let header = std::str::from_utf8(&wire[..boundary]).unwrap();
-        assert!(header.starts_with("POST /api/v1/skins HTTP/1.1"));
-        assert!(header.contains("Authorization: Bearer opaque-session-token"));
-        assert!(header.contains("X-Peer-Id: peer-guest-01"));
-        assert!(header.contains("X-Offline-Username: GuestPlayer"));
-        assert!(header.contains("X-Skin-Model: slim"));
-        assert!(header.contains("X-Skin-SHA256: sha256-fixture"));
-        assert!(header.contains("Content-Type: image/png"));
-        assert!(header.contains(&format!("Content-Length: {}", png.len())));
-        assert_eq!(&wire[boundary + 4..], png);
-    }
 }

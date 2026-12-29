@@ -457,3 +457,95 @@ fn guest_upload_is_noop_without_lan_and_rejects_partial_session() {
     )
     .is_err());
 }
+
+#[test]
+fn guest_skin_upload_http_request_matches_all_six_g72_contract_headers() {
+    use tl_skin::provider::prepare_skin_upload;
+
+    let bytes = png_height(64);
+    let request = prepare_skin_upload(
+        "http://10.0.0.8:9000/",
+        "opaque-session-token",
+        "peer-guest-001",
+        "GuestPlayer",
+        &Model::Slim,
+        &bytes,
+    )
+    .unwrap();
+
+    let sha256 = request.skin_sha256().to_owned();
+    assert_eq!(sha256.len(), 64);
+    assert!(sha256
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+
+    let mut wire = Vec::new();
+    request.write_http_request(&mut wire).unwrap();
+    let boundary = wire
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("HTTP header terminator");
+    let header = std::str::from_utf8(&wire[..boundary]).unwrap();
+
+    assert!(header.starts_with("POST /api/v1/skins HTTP/1.1"));
+    let required_headers = [
+        "X-Session-Token: opaque-session-token",
+        "X-Peer-Id: peer-guest-001",
+        "X-Offline-Username: GuestPlayer",
+        "X-Skin-Model: slim",
+        &format!("X-Skin-Sha256: {sha256}"),
+        "Content-Type: image/png",
+    ];
+    for expected in required_headers {
+        assert!(
+            header.lines().any(|line| line == expected),
+            "missing or mismatched G7.2 header: {expected}"
+        );
+    }
+    assert!(!header
+        .lines()
+        .any(|line| line.starts_with("Authorization:")));
+    assert_eq!(
+        header
+            .lines()
+            .filter(|line| line.starts_with("X-Session-Token:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        header
+            .lines()
+            .filter(|line| line.starts_with("X-Peer-Id:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        header
+            .lines()
+            .filter(|line| line.starts_with("X-Offline-Username:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        header
+            .lines()
+            .filter(|line| line.starts_with("X-Skin-Model:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        header
+            .lines()
+            .filter(|line| line.starts_with("X-Skin-Sha256:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        header
+            .lines()
+            .filter(|line| line.starts_with("Content-Type:"))
+            .count(),
+        1
+    );
+    assert_eq!(&wire[boundary + 4..], bytes.as_slice());
+}
