@@ -135,7 +135,7 @@ fn collect_events(app: AppHandle, state: ServerOpsState, server_id: String, mana
                         }
                         let _ = app.emit("server:log", ServerLogEvent { server_id: server_id.clone(), stream, line });
                     }
-                    ServerEvent::Ready => { if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::Running); } let _ = app.emit("server:startup-ready", server_id.clone()); }
+                    ServerEvent::Ready => { if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::Running); } let _ = app.emit("server:startup-ready", serde_json::json!({"server_id":server_id})); }
                     ServerEvent::Crashed { exit_code } => { if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::Crashed); } let _ = app.emit("server:crashed", serde_json::json!({"server_id":server_id,"exit_code":exit_code})); }
                     ServerEvent::OutOfMemory { line } => { if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::OomDetected); } let _ = app.emit("server:oom", serde_json::json!({"server_id":server_id,"line":line})); }
                     ServerEvent::Stopped { forced, exit_code } => {
