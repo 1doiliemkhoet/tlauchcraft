@@ -215,7 +215,7 @@ pub fn lan_skin_stop_session(state: tauri::State<'_,std::sync::Arc<LanSkinState>
     let mut profile_ids=HashSet::new();
     if let Some(active)=state.host.lock().map_err(|_|"LAN skin state unavailable")?.take() {
         profile_ids.insert(active.profile_id);
-        skin_service::stop_session(&active.session);
+        active.session.stop_session();
     }
     for (instance,session) in state.guests.lock().map_err(|_|"LAN skin state unavailable")?.drain() {
         let _=instance;
