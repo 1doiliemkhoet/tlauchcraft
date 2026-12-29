@@ -299,8 +299,15 @@ pub fn prepare_official_windows_1165(
 ) -> Result<PreparedOfficialForge, String> {
     let mut metrics = crate::metrics::ImportMetrics::default();
     prepare_official_windows_1165_with_metrics(
-        archive_sha256, selected_minecraft, selected_forge, operation_id,
-        data_dir, java_path, explicitly_approved_host_execution, cancelled, &mut metrics,
+        archive_sha256,
+        selected_minecraft,
+        selected_forge,
+        operation_id,
+        data_dir,
+        java_path,
+        explicitly_approved_host_execution,
+        cancelled,
+        &mut metrics,
     )
 }
 
@@ -609,8 +616,9 @@ mod tests {
     #[test]
     fn supported_forge_1201_patch_regressions_remain_pinned() {
         for forge in ["47.4.0", "47.4.10"] {
-            ensure_supported_forge_release("1.20.1", forge)
-                .unwrap_or_else(|error| panic!("Forge 1.20.1/{forge} unexpectedly rejected: {error}"));
+            ensure_supported_forge_release("1.20.1", forge).unwrap_or_else(|error| {
+                panic!("Forge 1.20.1/{forge} unexpectedly rejected: {error}")
+            });
             assert_eq!(
                 required_forge_java_major("1.20.1", forge).unwrap(),
                 17,
