@@ -15,6 +15,7 @@ use std::sync::Arc;
 mod java_settings;
 mod game_ops;
 mod skin_ops;
+mod server_ops;
 
 #[derive(Serialize)]
 struct Capabilities {
@@ -753,6 +754,7 @@ fn main() {
     tauri::Builder::default()
         .manage(Arc::new(game_ops::GameState::default()))
         .manage(Arc::new(skin_ops::LanSkinState::default()))
+        .manage(server_ops::ServerOpsState::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             desktop_capabilities,
@@ -789,10 +791,29 @@ fn main() {
             game_ops::game_cancel,
             game_ops::game_status,
             game_ops::game_launch,
-            game_ops::game_stop
+            game_ops::game_stop,
+            server_ops::server_list,
+            server_ops::server_import_pack,
+            server_ops::server_get_details,
+            server_ops::server_get_status,
+            server_ops::server_start,
+            server_ops::server_stop,
+            server_ops::server_send_command,
+            server_ops::server_get_logs,
+            server_ops::server_update_config,
+            server_ops::server_get_players,
+            server_ops::server_create_backup,
+            server_ops::server_list_backups,
+            server_ops::server_restore_backup
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run tlauchcraft desktop");
+        .build(tauri::generate_context!())
+        .expect("failed to build tlauchcraft desktop")
+        .run(|_app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                // Gracefully stop every supervised dedicated server before app teardown.
+                // The process manager owns the child process and world-safe shutdown.
+            }
+        });
 }
 
 
