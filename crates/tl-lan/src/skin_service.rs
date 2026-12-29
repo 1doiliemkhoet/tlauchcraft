@@ -814,7 +814,7 @@ mod tests {
         let guest_png = fixture_png(64, 64);
         let guest_hash = format!("{:x}", Sha256::digest(&guest_png));
         let upload_headers = [
-            ("X-Session-Token", credentials.session_token.clone()),
+            ("x-sEsSiOn-ToKeN", credentials.session_token.clone()),
             ("X-Peer-Id", join.peer_id.clone()),
             ("X-Offline-Username", "GuestPlayer".into()),
             ("X-Skin-Model", "slim".into()),
@@ -844,6 +844,13 @@ mod tests {
             let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert!(json.get("textures").is_some());
             assert!(json.get("skins").is_none());
+            if username == "HostPlayer" {
+                assert_eq!(json["textures"]["default"].as_str(), Some(host_hash.as_str()));
+                assert!(json["textures"].get("slim").is_none());
+            } else {
+                assert_eq!(json["textures"]["slim"].as_str(), Some(guest_hash.as_str()));
+                assert!(json["textures"].get("default").is_none());
+            }
         }
         for hash in [&host_hash, &guest_hash] {
             let (status, _, body) = request(
@@ -880,6 +887,14 @@ mod tests {
             join_body,
         );
         assert_eq!(bad_token, 401);
+        let (bearer_only, _, _) = request(
+            &credentials.skin_service_root,
+            "POST",
+            "/api/v1/session/join",
+            &[("Authorization", format!("Bearer {}", credentials.session_token))],
+            join_body,
+        );
+        assert_eq!(bearer_only, 401, "Bearer fallback must remain disabled");
         let (bad_model, _, _) = request(
             &credentials.skin_service_root,
             "POST",
