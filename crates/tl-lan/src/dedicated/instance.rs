@@ -131,6 +131,62 @@ pub fn create_instance(
     Ok(paths)
 }
 
+
+/// Lists only validated server instances directly beneath dedicated_root.
+/// Reparse points, symlinks, malformed manifests and directories escaping the root are ignored.
+pub fn list_instances(dedicated_root: &Path) -> Result<Vec<DedicatedServerManifest>> {
+    reject_link(dedicated_root)?;
+    let root_meta = fs::symlink_metadata(dedicated_root)?;
+    if !root_meta.is_dir() {
+        return Err(DedicatedServerError::InvalidConfiguration(
+            "dedicated server root is not a directory".into(),
+        ));
+    }
+    let base = fs::canonicalize(dedicated_root)?;
+    let mut manifests = Vec::new();
+    for entry in fs::read_dir(&base)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if validate_server_id(&name).is_err() {
+            continue;
+        }
+        let directory = entry.path();
+        let metadata = fs::symlink_metadata(&directory)?;
+        if !metadata.is_dir() || super::safe_fs::metadata_is_link_or_reparse(&metadata) {
+            continue;
+        }
+        let canonical = match fs::canonicalize(&directory) {
+            Ok(path) if path.starts_with(&base) => path,
+            _ => continue,
+        };
+        let manifest_path = canonical.join("server.json");
+        let manifest_meta = match fs::symlink_metadata(&manifest_path) {
+            Ok(meta) if meta.is_file() && !super::safe_fs::metadata_is_link_or_reparse(&meta) => meta,
+            _ => continue,
+        };
+        let _ = manifest_meta;
+        let manifest_canonical = match fs::canonicalize(&manifest_path) {
+            Ok(path) if path.starts_with(&base) => path,
+            _ => continue,
+        };
+        let manifest = match fs::read(&manifest_canonical)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<DedicatedServerManifest>(&bytes).ok())
+        {
+            Some(manifest) => manifest,
+            None => continue,
+        };
+        if manifest.schema_version == 1
+            && manifest.server_id == name
+            && validate_server_id(&manifest.server_id).is_ok()
+        {
+            manifests.push(manifest);
+        }
+    }
+    manifests.sort_by(|left, right| left.server_id.cmp(&right.server_id));
+    Ok(manifests)
+}
+
 pub fn open_instance(dedicated_root: &Path, server_id: &str) -> Result<DedicatedServerPaths> {
     validate_server_id(server_id)?;
     reject_link(dedicated_root)?;
@@ -210,4 +266,28 @@ mod tests {
             assert!(validate_server_id(id).is_err(), "{id}");
         }
     }
+
+    #[test]
+    fn lists_only_valid_instances_in_stable_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        create_instance(tmp.path(), "zeta", "Zeta").unwrap();
+        create_instance(tmp.path(), "alpha", "Alpha").unwrap();
+        fs::create_dir(tmp.path().join("invalid")).unwrap();
+        fs::write(tmp.path().join("invalid/server.json"), b"{not json").unwrap();
+        let listed = list_instances(tmp.path()).unwrap();
+        assert_eq!(listed.iter().map(|item| item.server_id.as_str()).collect::<Vec<_>>(), vec!["alpha", "zeta"]);
+    }
+
+    #[test]
+    fn list_instances_ignores_symlinked_instance_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        create_instance(outside.path(), "outside", "Outside").unwrap();
+        let link = tmp.path().join("linked");
+        if std::os::windows::fs::symlink_dir(outside.path().join("outside"), &link).is_err() {
+            return;
+        }
+        assert!(list_instances(tmp.path()).unwrap().is_empty());
+    }
+
 }
