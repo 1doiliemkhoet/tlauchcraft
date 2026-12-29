@@ -61,3 +61,24 @@ export function blockedModStatus(mod: BlockedMod): string {
   if (mod.availability === 'permission_denied') return 'Permission denied';
   return mod.availability.replaceAll('_', ' ');
 }
+
+export type LanSkinMode = 'host' | 'guest';
+export function lanSkinModeLabel(mode: LanSkinMode): string {
+  return mode === 'host' ? 'Host' : 'Guest';
+}
+export function lanSkinConfiguredLabel(active: boolean): string {
+  return active ? 'LAN Skin Configured (Unverified in-game)' : 'LAN Skin inactive';
+}
+export function redactLanSkinSecrets(message: string, secrets: Array<string | null | undefined>): string {
+  return secrets.reduce((value, secret) => secret ? value.split(secret).join('[REDACTED]') : value, message);
+}
+export function lanSkinHttpError(status: number): string {
+  const known: Record<number,string> = {
+    400: 'Invalid join request or PNG (HTTP 400)',
+    401: 'Session Token rejected (HTTP 401)',
+    403: 'Peer identity or LAN source denied (HTTP 403)',
+    409: 'Offline username already joined (HTTP 409)',
+    413: 'Skin payload or session quota exceeded (HTTP 413)',
+  };
+  return known[status] ?? `LAN Skin service error (HTTP ${status})`;
+}
