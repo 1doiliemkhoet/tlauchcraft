@@ -438,3 +438,31 @@ fn guest_skin_upload_payload_supports_classic_and_slim_but_not_legacy_slim() {
     )
     .is_err());
 }
+
+
+#[test]
+fn guest_upload_is_noop_without_lan_and_rejects_partial_session() {
+    use tl_skin::provider::upload_lan_skin;
+    let bytes = png_height(64);
+    assert_eq!(
+        upload_lan_skin(
+            None,
+            None,
+            None,
+            "GuestPlayer",
+            &Model::Classic,
+            &bytes,
+        )
+        .unwrap(),
+        None
+    );
+    assert!(upload_lan_skin(
+        Some("http://192.168.1.20:8080/"),
+        Some("session-token"),
+        None,
+        "GuestPlayer",
+        &Model::Classic,
+        &bytes,
+    )
+    .is_err());
+}
