@@ -610,7 +610,7 @@ fn valid_png(bytes: &[u8], model: SkinModel) -> bool {
     let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
     let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
     match model {
-        SkinModel::Classic => (width == 64 && height == 64) || (width == 64 && height == 32),
+        SkinModel::Classic => (height == 32 || height == 64) && width == 64,
         SkinModel::Slim => width == 64 && height == 64,
     }
 }
