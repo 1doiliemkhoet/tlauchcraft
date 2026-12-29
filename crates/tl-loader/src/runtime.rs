@@ -1529,9 +1529,12 @@ mod tests {
         );
         key = cache_test_key("47.4.10");
         key.processor_graph_digest = "0000000000000000000000000000000000000000".into();
-        assert!(VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
-            &request, &root, &key
-        ).is_err());
+        assert!(
+            VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
+                &request, &root, &key
+            )
+            .is_err()
+        );
         key = cache_test_key("47.4.10");
         key.java_major = 21;
         assert!(VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
