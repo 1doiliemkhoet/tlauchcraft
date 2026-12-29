@@ -174,6 +174,7 @@ pub const FORGE_1201_CLIENT_PROCESSOR_GRAPH_SHA1: &str = "999855b7e3093ca5dbf841
 pub struct VerifiedProcessorExecution {
     request: ProcessorRunRequest,
     report: ProcessorRunReport,
+    provenance: ProcessorExecutionProvenance,
 }
 
 impl VerifiedProcessorExecution {
@@ -196,6 +197,7 @@ impl VerifiedProcessorExecution {
         Ok(Self {
             request: request.clone(),
             report,
+            provenance: ProcessorExecutionProvenance::FreshProcessorExecution,
         })
     }
 
@@ -314,21 +316,49 @@ impl VerifiedProcessorExecution {
                 "Forge cache key does not match the exact reviewed release/runtime tuple".into(),
             ));
         }
-        let expected_coordinates = [
-            "net.minecraftforge:installertools:1.4.1",
-            "net.minecraftforge:installertools:1.4.1",
-            "net.minecraftforge:installertools:1.4.1",
-            "net.minecraftforge:jarsplitter:1.1.4",
-            "net.minecraftforge:ForgeAutoRenamingTool:0.1.22:all",
-            "net.minecraftforge:binarypatcher:1.1.1",
+        let expected_graph = [
+            (
+                "net.minecraftforge:installertools:1.4.1",
+                "net.minecraftforge.installertools.ConsoleTool",
+                "MCP_DATA",
+            ),
+            (
+                "net.minecraftforge:installertools:1.4.1",
+                "net.minecraftforge.installertools.ConsoleTool",
+                "DOWNLOAD_MOJMAPS",
+            ),
+            (
+                "net.minecraftforge:installertools:1.4.1",
+                "net.minecraftforge.installertools.ConsoleTool",
+                "MERGE_MAPPING",
+            ),
+            (
+                "net.minecraftforge:jarsplitter:1.1.4",
+                "net.minecraftforge.jarsplitter.ConsoleTool",
+                "--slim",
+            ),
+            (
+                "net.minecraftforge:ForgeAutoRenamingTool:0.1.22:all",
+                "net.minecraftforge.fart.Main",
+                "--output",
+            ),
+            (
+                "net.minecraftforge:binarypatcher:1.1.1",
+                "net.minecraftforge.binarypatcher.ConsoleTool",
+                "--clean",
+            ),
         ];
         if request.minecraft_version != key.mc_version
-            || request.processors.len() != expected_coordinates.len()
+            || request.processors.len() != expected_graph.len()
             || !request
                 .processors
                 .iter()
-                .zip(expected_coordinates)
-                .all(|(processor, coordinate)| processor.executable.coordinate == coordinate)
+                .zip(expected_graph)
+                .all(|(processor, (coordinate, main_class, marker))| {
+                    processor.executable.coordinate == coordinate
+                        && processor.main_class == main_class
+                        && processor.arguments.iter().any(|arg| arg == marker)
+                })
         {
             return Err(LoaderError::InvalidMetadata(
                 "processor request does not match the pinned Forge 1.20.1 client graph".into(),
