@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
+import { canBackupWorld, canEditServerConfig, canRestoreBackup, d001Warning, processDiagnosis, isDedicatedProcessState } from './dedicatedServerState';
 import { dedicatedServer, subscribeDedicatedServerEvents, type DedicatedProcessState, type DedicatedServerManifest, type DedicatedServerBackup, type DedicatedServerPlayer, type DedicatedServerLog, type DedicatedImportProgress } from './backend';
 
 const states: DedicatedProcessState[] = ['Stopped','Starting','Running','Stopping','Crashed','OomDetected'];
@@ -42,9 +43,9 @@ export default function DedicatedServerPanel() {
   const [message,setMessage]=useState('');
 
   const selected=useMemo(()=>servers.find(s=>s.server_id===serverId),[servers,serverId]);
-  const stopped=status==='Stopped';
+  const stopped=canEditServerConfig(status);
   const running=status==='Running';
-  const busyWorld=!stopped;
+  const busyWorld=!canBackupWorld(status);
   const refreshServers=useCallback(async()=>{
     const values=await dedicatedServer.list();
     setServers(values);
@@ -72,7 +73,7 @@ export default function DedicatedServerPanel() {
       if(!active || payload?.server_id!==serverId) return;
       if(name==='server:state-changed') {
         const next=payload.to ?? payload.state;
-        if(states.includes(next)) setStatus(next);
+        if(isDedicatedProcessState(next)) setStatus(next);
       } else if(name==='server:log') {
         setLogs(old=>[...old,{stream:payload.stream,line:payload.line}].slice(-500));
       } else if(name==='server:import-progress') {
@@ -139,8 +140,7 @@ export default function DedicatedServerPanel() {
         <button disabled={!serverId || busy || !(running || status==='Starting')} onClick={()=>void run(()=>dedicatedServer.stop(serverId))}>Graceful Stop</button>
         <button disabled={!serverId || busy || !(status==='Crashed'||status==='OomDetected')} onClick={()=>void run(()=>dedicatedServer.resetCrash(serverId))}>Reset crash state</button>
       </div>
-      {status==='Crashed' && <div className="notice">Server crashed. Kiểm tra log và crash report trước khi Start lại.</div>}
-      {status==='OomDetected' && <div className="notice">OOM được phát hiện riêng với crash thường. Kiểm tra Xmx / giới hạn RAM Java 17 và log trước khi chạy lại.</div>}
+      {processDiagnosis(status) && <div className="notice">{processDiagnosis(status)}</div>}
     </section>
     <section className="panel-sub">
       <h3>Network & server.properties</h3>
@@ -151,7 +151,7 @@ export default function DedicatedServerPanel() {
       <div className="form-row"><label>View distance<input type="number" min={1} max={32} value={viewDistance} disabled={!stopped} onChange={e=>setViewDistance(Number(e.target.value))}/></label>
       <label>Simulation distance<input type="number" min={1} max={32} value={simulationDistance} disabled={!stopped} onChange={e=>setSimulationDistance(Number(e.target.value))}/></label>
       <label><input type="checkbox" checked={onlineMode} disabled={!stopped} onChange={e=>setOnlineMode(e.target.checked)}/> online-mode</label></div>
-      {trustedLan && <div className="notice">Cảnh báo D-001: offline-mode (online-mode=false) chỉ dùng trên mạng LAN tin cậy. Không expose ra Internet công cộng.</div>}
+      {d001Warning(trustedLan,onlineMode) && <div className="notice">{d001Warning(trustedLan,onlineMode)}</div>}
       <button disabled={!serverId || busy || !stopped} onClick={()=>void saveConfig()}>Save config</button>
       {!stopped && <p className="muted">Khóa chỉnh sửa cấu hình khi server không ở trạng thái Stopped.</p>}
     </section>
@@ -170,7 +170,7 @@ export default function DedicatedServerPanel() {
       <div className="form-row"><input aria-label="Backup name" value={backupName} onChange={e=>setBackupName(e.target.value)} disabled={!stopped} maxLength={80}/><button disabled={!serverId || busy || busyWorld} onClick={()=>void createBackup()}>Create backup</button></div>
       {busyWorld && <p className="muted">BACKUP_WORLD_BUSY — Backup và Restore chỉ khả dụng khi Stopped.</p>}
       {backups.map(backup=><div className="item" key={backup.backup_id}><strong>{backup.backup_id}</strong><span>{backup.files_count} files · {backup.total_bytes.toLocaleString()} bytes</span><span>Manifest: {backup.status}</span>
-        <button disabled={!stopped || busy || backup.status!=='valid'} onClick={()=>void restore(backup)}>Restore</button>
+        <button disabled={!canRestoreBackup(status,backup.status) || busy} onClick={()=>void restore(backup)}>Restore</button>
         {backup.status!=='valid' && <small>Restore bị khóa: backup manifest hỏng/thiếu hoặc đường dẫn không an toàn.</small>}
       </div>)}
       <p className="muted">Restore giữ nguyên world hiện tại bằng cách chuyển nó sang world.pre-restore-*; không xóa world cũ.</p>
