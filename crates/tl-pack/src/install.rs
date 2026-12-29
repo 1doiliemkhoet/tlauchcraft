@@ -412,13 +412,18 @@ pub fn stage_curseforge_downloads(
 
 /// Record one already-verified local import against its exact blocked identity.
 /// This function is local-only and never calls the pack resolver.
-pub fn record_manual_import(report: &mut StageReport, imported: InstalledMod) -> Result<(), String> {
+pub fn record_manual_import(
+    report: &mut StageReport,
+    imported: InstalledMod,
+) -> Result<(), String> {
     if report.ready {
         return Err("cannot mutate a READY stage report".into());
     }
-    if report.installed.iter().any(|item| {
-        item.project_id == imported.project_id && item.file_id == imported.file_id
-    }) {
+    if report
+        .installed
+        .iter()
+        .any(|item| item.project_id == imported.project_id && item.file_id == imported.file_id)
+    {
         return Err("manual import target is already installed".into());
     }
     let Some(index) = report.blocked_mods.iter().position(|item| {
@@ -431,12 +436,18 @@ pub fn record_manual_import(report: &mut StageReport, imported: InstalledMod) ->
     };
     let expected_path = format!(
         "mods/{}",
-        report.blocked_mods[index].file_name.as_deref().ok_or("manual filename missing")?
+        report.blocked_mods[index]
+            .file_name
+            .as_deref()
+            .ok_or("manual filename missing")?
     );
     if imported.relative_path != expected_path
         || imported.bytes == 0
         || imported.actual_sha256.len() != 64
-        || !imported.actual_sha256.bytes().all(|c| c.is_ascii_hexdigit())
+        || !imported
+            .actual_sha256
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit())
     {
         return Err("manual import receipt does not match blocked target".into());
     }
@@ -639,12 +650,18 @@ mod tests {
                 required: true,
                 file_name: Some(format!("mod-{index}.jar")),
                 download_url: None,
-                project_page_url: Some(format!("https://www.curseforge.com/projects/{}", 10_000 + index)),
+                project_page_url: Some(format!(
+                    "https://www.curseforge.com/projects/{}",
+                    10_000 + index
+                )),
                 availability: FileAvailability::NeedsManualDownload,
                 reason: "restricted CDN".into(),
                 can_manual_import: true,
             };
-            report.blocked.push(format!("{}:{} NeedsManualDownload", item.project_id, item.file_id));
+            report.blocked.push(format!(
+                "{}:{} NeedsManualDownload",
+                item.project_id, item.file_id
+            ));
             report.blocked_mods.push(item);
         }
         let target = InstalledMod {
@@ -659,9 +676,18 @@ mod tests {
         assert_eq!(report.installed[0].project_id, target.project_id);
         assert_eq!(report.blocked_mods.len(), 422);
         assert_eq!(report.blocked.len(), 422);
-        assert!(!report.blocked.iter().any(|line| line.starts_with("10123:20123 ")));
-        assert!(report.blocked.iter().any(|line| line.starts_with("10122:20122 ")));
-        assert!(report.blocked.iter().any(|line| line.starts_with("10124:20124 ")));
+        assert!(!report
+            .blocked
+            .iter()
+            .any(|line| line.starts_with("10123:20123 ")));
+        assert!(report
+            .blocked
+            .iter()
+            .any(|line| line.starts_with("10122:20122 ")));
+        assert!(report
+            .blocked
+            .iter()
+            .any(|line| line.starts_with("10124:20124 ")));
     }
 
     #[test]
@@ -697,5 +723,4 @@ mod tests {
         assert_eq!(report.blocked_mods.len(), 1);
         assert_eq!(report.blocked.len(), 1);
     }
-
 }

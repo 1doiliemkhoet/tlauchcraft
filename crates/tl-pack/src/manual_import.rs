@@ -29,10 +29,12 @@ pub fn import_restricted_mod(
 ) -> Result<InstalledMod, String> {
     if !official.allows_manual_import() {
         return Err(match &official.availability {
-            FileAvailability::MetadataDenied403 =>
-                "HTTP 403 denied file metadata; blind manual import is forbidden".into(),
-            FileAvailability::Available =>
-                "file is already approved for normal CDN download".into(),
+            FileAvailability::MetadataDenied403 => {
+                "HTTP 403 denied file metadata; blind manual import is forbidden".into()
+            }
+            FileAvailability::Available => {
+                "file is already approved for normal CDN download".into()
+            }
             _ => "manual import requires authoritative filename, SHA-1 and size".into(),
         });
     }
@@ -176,17 +178,21 @@ pub fn import_restricted_mod_for_target(
     if project_id == 0 || file_id == 0 {
         return Err("manual import target IDs must be nonzero".into());
     }
-    let mut matching = resolved.files.iter().filter(|entry| {
-        entry.project_id == project_id && entry.file_id == file_id
-    });
-    let entry = matching.next().ok_or("target project/file pair not found")?;
+    let mut matching = resolved
+        .files
+        .iter()
+        .filter(|entry| entry.project_id == project_id && entry.file_id == file_id);
+    let entry = matching
+        .next()
+        .ok_or("target project/file pair not found")?;
     if matching.next().is_some() {
         return Err("duplicate target project/file pair in resolver report".into());
     }
     if !entry.allows_manual_import() {
         return Err(match &entry.availability {
-            FileAvailability::MetadataDenied403 =>
-                "HTTP 403 denied file metadata; blind manual import is forbidden".into(),
+            FileAvailability::MetadataDenied403 => {
+                "HTTP 403 denied file metadata; blind manual import is forbidden".into()
+            }
             _ => "target pair is not eligible for verified manual import".into(),
         });
     }
@@ -316,8 +322,14 @@ mod tests {
             ready: false,
         };
         let imported = import_restricted_mod_for_target(
-            &source, &stage, &resolved, 100, 200, &AtomicBool::new(false)
-        ).unwrap();
+            &source,
+            &stage,
+            &resolved,
+            100,
+            200,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!((imported.project_id, imported.file_id), (100, 200));
         assert_eq!(
             fs::read(stage.join("mods/restricted.jar")).unwrap(),
@@ -339,8 +351,9 @@ mod tests {
         denied.sha1 = None;
         denied.expected_size = None;
         denied.availability = FileAvailability::MetadataDenied403;
-        assert!(import_restricted_mod(&source, &stage, &denied, &AtomicBool::new(false)).is_err());
+        assert!(
+            import_restricted_mod(&source, &stage, &denied, &AtomicBool::new(false)).is_err()
+        );
         assert!(!stage.join("mods").exists());
     }
-
 }

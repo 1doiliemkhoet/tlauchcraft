@@ -282,8 +282,10 @@ mod tests {
                 warnings: Vec::new(),
             };
             assert_eq!(pack.loader.version.as_deref(), Some(forge_version));
-            assert!(pinned_override(&candidate.relative_path(), candidate.sha256));
+            assert!(pinned_override(
+                &candidate.relative_path(),
+                candidate.sha256
+            ));
         }
     }
-
 }

@@ -62,10 +62,13 @@ impl CurseForgeFile {
             && self.project_id > 0
             && self.file_id > 0
             && self.file_name.as_deref().is_some_and(safe_mod_file_name)
-            && self.expected_size.is_some_and(|size| size > 0 && size <= MAX_FILE_BYTES)
-            && self.sha1.as_deref().is_some_and(|hash| {
-                hash.len() == 40 && hash.bytes().all(|c| c.is_ascii_hexdigit())
-            })
+            && self
+                .expected_size
+                .is_some_and(|size| size > 0 && size <= MAX_FILE_BYTES)
+            && self
+                .sha1
+                .as_deref()
+                .is_some_and(|hash| hash.len() == 40 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
     }
 }
 
@@ -168,7 +171,11 @@ fn resolve_project_page_url(
         return None;
     }
     let envelope: ModEnvelope = serde_json::from_str(&body).ok()?;
-    envelope.data.links?.website_url.filter(|url| approved_project_page_url(url))
+    envelope
+        .data
+        .links?
+        .website_url
+        .filter(|url| approved_project_page_url(url))
 }
 
 /// Fetches only the fixed CurseForge API origin. Implementations must not
@@ -832,13 +839,19 @@ mod tests {
     }
     #[test]
     fn metadata_403_is_distinct_and_fail_closed_but_keeps_project_page() {
-        let api = MockApi { file_status: 403, body: "", fallback: "" };
+        let api = MockApi {
+            file_status: 403,
+            body: "",
+            fallback: "",
+        };
         let report = resolve_curseforge_files(&metadata(), &api, "test-key").unwrap();
         let file = &report.files[0];
         assert_eq!((file.project_id, file.file_id), (100, 200));
         assert_eq!(file.availability, FileAvailability::MetadataDenied403);
-        assert_eq!(file.project_page_url.as_deref(),
-            Some("https://www.curseforge.com/minecraft/mc-mods/sample"));
+        assert_eq!(
+            file.project_page_url.as_deref(),
+            Some("https://www.curseforge.com/minecraft/mc-mods/sample")
+        );
         assert!(file.file_name.is_none());
         assert!(file.download_url.is_none());
         assert!(file.sha1.is_none());
@@ -869,8 +882,10 @@ mod tests {
             fallback: r#"{"data":null}"#,
         };
         let report = resolve_curseforge_files(&metadata(), &api, "test-key").unwrap();
-        assert_eq!(report.files[0].availability, FileAvailability::InvalidMetadata);
+        assert_eq!(
+            report.files[0].availability,
+            FileAvailability::InvalidMetadata
+        );
         assert!(!report.files[0].allows_manual_import());
     }
-
 }
