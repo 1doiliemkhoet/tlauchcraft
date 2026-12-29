@@ -3,7 +3,6 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { canBackupWorld, canEditServerConfig, canRestoreBackup, d001Warning, processDiagnosis, isDedicatedProcessState } from './dedicatedServerState';
 import { dedicatedServer, subscribeDedicatedServerEvents, type DedicatedProcessState, type DedicatedServerManifest, type DedicatedServerBackup, type DedicatedServerPlayer, type DedicatedServerLog, type DedicatedImportProgress } from './backend';
 
-const states: DedicatedProcessState[] = ['Stopped','Starting','Running','Stopping','Crashed','OomDetected'];
 const codeHelp: Record<string,string> = {
   INVALID_SERVER_PACK:'ZIP không phải server pack hợp lệ hoặc vượt giới hạn an toàn.',
   UNSAFE_ARCHIVE_ENTRY:'ZIP chứa đường dẫn, symlink hoặc mục giải nén không an toàn.',
