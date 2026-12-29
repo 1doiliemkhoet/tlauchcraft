@@ -338,3 +338,214 @@ fn forge_slim_provider_stages_a_selected_texture() {
         assert_eq!(report.model, Some(Model::Slim));
     }
 }
+
+fn png_height(height: u32) -> Vec<u8> {
+    encode_png(&SkinImage {
+        height,
+        rgba: vec![255; 64 * height as usize * 4],
+    })
+    .unwrap()
+}
+
+#[test]
+fn forge_config_opt_in_adds_lan_source_and_opt_out_removes_stale_root() {
+    use tl_skin::provider::configure_forge;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("CustomSkinLoader/CustomSkinLoader.json");
+    let root = "http://192.168.1.42:8765/";
+
+    configure_forge(dir.path(), &Model::Classic, Some(root)).unwrap();
+    let active: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let sources = active["loadlist"].as_array().unwrap();
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources[0]["name"], "TLaunchCraftLocal");
+    assert_eq!(sources[0]["type"], "Legacy");
+    assert_eq!(sources[0]["skin"], "LocalSkin/skins/{USERNAME}.png");
+    assert_eq!(sources[1]["name"], "TLaunchCraftLAN");
+    assert_eq!(sources[1]["type"], "CustomSkinAPI");
+    assert_eq!(sources[1]["root"], root);
+
+    // The same config writer is invoked on Singleplayer / LAN-disabled launches.
+    tl_skin::provider::configure_forge_local(dir.path(), &Model::Classic).unwrap();
+    let local_only: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(local_only["loadlist"].as_array().unwrap().len(), 1);
+    assert_eq!(local_only["loadlist"][0]["name"], "TLaunchCraftLocal");
+    assert!(!fs::read_to_string(&path).unwrap().contains("192.168.1.42"));
+}
+
+#[test]
+fn skin_service_root_rejects_non_private_or_malformed_urls() {
+    use tl_skin::provider::validate_skin_service_root;
+    assert!(validate_skin_service_root("http://192.168.1.42:8765/").is_ok());
+    for root in [
+        "http://192.168.1.42:8765",
+        "http://192.168.1.42:8765/{username}",
+        "http://8.8.8.8:8765/",
+        "http://0.0.0.0:8765/",
+        "http://user:pass@192.168.1.42:8765/",
+        "https://192.168.1.42:8765/",
+        "http://localhost:8765/",
+        "http://192.168.1.42:0/",
+    ] {
+        assert!(
+            validate_skin_service_root(root).is_err(),
+            "root should be rejected: {root}"
+        );
+    }
+}
+
+#[test]
+fn guest_skin_upload_payload_supports_classic_and_slim_but_not_legacy_slim() {
+    use tl_skin::provider::prepare_skin_upload;
+    let root = "http://10.0.0.8:9000/";
+    let token = "test-session-token-never-log";
+    let peer_id = "peer-guest-001";
+
+    let classic_bytes = png_height(32);
+    let classic = prepare_skin_upload(
+        root,
+        token,
+        peer_id,
+        "GuestClassic",
+        &Model::Classic,
+        &classic_bytes,
+    )
+    .unwrap();
+    assert_eq!(classic.endpoint(), "http://10.0.0.8:9000/api/v1/skins");
+    assert_eq!(classic.offline_username(), "GuestClassic");
+    assert_eq!(classic.skin_model(), "classic");
+    assert_eq!(classic.peer_id(), peer_id);
+    assert_eq!(classic.png_bytes(), classic_bytes);
+    assert_eq!(
+        classic.skin_sha256(),
+        &format!("{:x}", sha2::Sha256::digest(&classic_bytes))
+    );
+
+    let slim_bytes = png_height(64);
+    let slim =
+        prepare_skin_upload(root, token, peer_id, "GuestSlim", &Model::Slim, &slim_bytes).unwrap();
+    assert_eq!(slim.skin_model(), "slim");
+    assert_eq!(slim.png_bytes(), slim_bytes);
+
+    let legacy_slim = png_height(32);
+    assert!(prepare_skin_upload(
+        root,
+        token,
+        peer_id,
+        "GuestSlim",
+        &Model::Slim,
+        &legacy_slim,
+    )
+    .is_err());
+}
+
+#[test]
+fn guest_upload_is_noop_without_lan_and_rejects_partial_session() {
+    use tl_skin::provider::upload_lan_skin;
+    let bytes = png_height(64);
+    assert_eq!(
+        upload_lan_skin(None, None, None, "GuestPlayer", &Model::Classic, &bytes,).unwrap(),
+        None
+    );
+    assert!(upload_lan_skin(
+        Some("http://192.168.1.20:8080/"),
+        Some("session-token"),
+        None,
+        "GuestPlayer",
+        &Model::Classic,
+        &bytes,
+    )
+    .is_err());
+}
+
+#[test]
+fn guest_skin_upload_http_request_matches_all_six_g72_contract_headers() {
+    use tl_skin::provider::prepare_skin_upload;
+
+    let bytes = png_height(64);
+    let request = prepare_skin_upload(
+        "http://10.0.0.8:9000/",
+        "opaque-session-token",
+        "peer-guest-001",
+        "GuestPlayer",
+        &Model::Slim,
+        &bytes,
+    )
+    .unwrap();
+
+    let sha256 = request.skin_sha256().to_owned();
+    assert_eq!(sha256.len(), 64);
+    assert!(sha256
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+
+    let mut wire = Vec::new();
+    request.write_http_request(&mut wire).unwrap();
+    let boundary = wire
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("HTTP header terminator");
+    let header = std::str::from_utf8(&wire[..boundary]).unwrap();
+
+    assert!(header.starts_with("POST /api/v1/skins HTTP/1.1"));
+    let required_headers = [
+        "X-Session-Token: opaque-session-token",
+        "X-Peer-Id: peer-guest-001",
+        "X-Offline-Username: GuestPlayer",
+        "X-Skin-Model: slim",
+        &format!("X-Skin-Sha256: {sha256}"),
+        "Content-Type: image/png",
+    ];
+    for expected in required_headers {
+        assert!(
+            header.lines().any(|line| line == expected),
+            "missing or mismatched G7.2 header: {expected}"
+        );
+    }
+    assert!(!header
+        .lines()
+        .any(|line| line.starts_with("Authorization:")));
+    assert_eq!(
+        header
+            .lines()
+            .filter(|line| line.starts_with("X-Session-Token:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        header
+            .lines()
+            .filter(|line| line.starts_with("X-Peer-Id:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        header
+            .lines()
+            .filter(|line| line.starts_with("X-Offline-Username:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        header
+            .lines()
+            .filter(|line| line.starts_with("X-Skin-Model:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        header
+            .lines()
+            .filter(|line| line.starts_with("X-Skin-Sha256:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        header
+            .lines()
+            .filter(|line| line.starts_with("Content-Type:"))
+            .count(),
+        1
+    );
+    assert_eq!(&wire[boundary + 4..], bytes.as_slice());
+}

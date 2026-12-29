@@ -4,8 +4,10 @@ use crate::{decode_skin, digest, Model, SkinError, SkinLibrary, Visibility};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream},
     path::{Path, PathBuf},
+    time::Duration,
 };
 use tl_core::{derive_vanilla_offline_identity, GameInstance, LoaderKind, OfflineProfile};
 use uuid::Uuid;
@@ -383,12 +385,273 @@ pub fn predicted_game_uuid(profile: &OfflineProfile) -> crate::Result<Uuid> {
 }
 
 const CONFIG_NAME: &str = "TLaunchCraftLocal";
+const CONFIG_LAN_NAME: &str = "TLaunchCraftLAN";
 const CONFIG_SKIN: &str = "LocalSkin/skins/{USERNAME}.png";
+const MAX_LAN_SKIN_BYTES: usize = 2 * 1024 * 1024;
+const LAN_SKIN_HTTP_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_HTTP_RESPONSE_HEAD: usize = 16 * 1024;
 
-/// Called only after the Forge provider has passed the trusted installed receipt gate.
-/// CSL rewrites its config on boot; accept only our single local source, not a byte hash.
-pub fn configure_forge_local(game_dir: &Path, model: &Model) -> crate::Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LanSkinEndpoint {
+    ip: Ipv4Addr,
+    port: u16,
+}
+
+/// Accept only an explicit RFC1918 IPv4 HTTP root with a port and trailing slash.
+/// Hostnames, public IPs, wildcard/loopback/link-local IPs, credentials, URL templates,
+/// subpaths, queries and fragments are deliberately rejected.
+fn parse_private_lan_skin_root(root: &str) -> crate::Result<LanSkinEndpoint> {
+    let invalid = || SkinError::InvalidInput("invalid private LAN skin service root".into());
+    if root.len() > 80
+        || root.trim() != root
+        || root.contains('{')
+        || root.contains('}')
+        || root.contains('@')
+        || root.contains('\\')
+    {
+        return Err(invalid());
+    }
+    let authority = root
+        .strip_prefix("http://")
+        .and_then(|value| value.strip_suffix('/'))
+        .ok_or_else(invalid)?;
+    if authority.is_empty()
+        || authority.contains('/')
+        || authority.contains('?')
+        || authority.contains('#')
+    {
+        return Err(invalid());
+    }
+    let (ip_text, port_text) = authority.rsplit_once(':').ok_or_else(invalid)?;
+    if ip_text.contains(':') || ip_text.is_empty() || port_text.is_empty() {
+        return Err(invalid());
+    }
+    let ip = ip_text.parse::<Ipv4Addr>().map_err(|_| invalid())?;
+    if !ip.is_private() || ip.is_unspecified() || ip.is_loopback() || ip.is_link_local() {
+        return Err(invalid());
+    }
+    let port = port_text.parse::<u16>().map_err(|_| invalid())?;
+    if port == 0 {
+        return Err(invalid());
+    }
+    Ok(LanSkinEndpoint { ip, port })
+}
+
+/// Validate a LAN-only CustomSkinAPI root before it is written or used for networking.
+pub fn validate_skin_service_root(root: &str) -> crate::Result<()> {
+    parse_private_lan_skin_root(root).map(|_| ())
+}
+
+/// A prepared Guest -> Host upload. The session token is intentionally private and this
+/// type does not implement Debug, so accidental diagnostic formatting cannot expose it.
+pub struct PreparedSkinUpload<'a> {
+    endpoint: LanSkinEndpoint,
+    offline_username: &'a str,
+    skin_model: &'static str,
+    skin_sha256: String,
+    session_token: &'a str,
+    peer_id: &'a str,
+    png_bytes: &'a [u8],
+}
+
+impl PreparedSkinUpload<'_> {
+    pub fn endpoint(&self) -> String {
+        format!(
+            "http://{}:{}/api/v1/skins",
+            self.endpoint.ip, self.endpoint.port
+        )
+    }
+
+    pub fn offline_username(&self) -> &str {
+        self.offline_username
+    }
+
+    pub fn skin_model(&self) -> &str {
+        self.skin_model
+    }
+
+    pub fn skin_sha256(&self) -> &str {
+        &self.skin_sha256
+    }
+
+    pub fn peer_id(&self) -> &str {
+        self.peer_id
+    }
+
+    pub fn png_bytes(&self) -> &[u8] {
+        self.png_bytes
+    }
+
+    /// Write the prepared HTTP request, including its session token.
+    /// Callers must never log or persist the serialized request.
+    pub fn write_http_request(&self, writer: &mut impl Write) -> crate::Result<()> {
+        write_skin_upload_request(writer, self)
+    }
+}
+
+/// Validate PNG bytes and prepare the contract headers/payload without making a network call.
+/// Classic accepts both 64x64 and legacy 64x32; Slim requires 64x64.
+pub fn prepare_skin_upload<'a>(
+    skin_service_root: &str,
+    session_token: &'a str,
+    peer_id: &'a str,
+    offline_username: &'a str,
+    model: &Model,
+    png_bytes: &'a [u8],
+) -> crate::Result<PreparedSkinUpload<'a>> {
+    let endpoint = parse_private_lan_skin_root(skin_service_root)?;
+    let invalid = || SkinError::InvalidInput("invalid LAN skin upload request".into());
+    if !valid_http_header_value(session_token, 4096)
+        || !valid_http_header_value(peer_id, 128)
+        || tl_core::validate_username(offline_username).is_err()
+        || png_bytes.is_empty()
+        || png_bytes.len() > MAX_LAN_SKIN_BYTES
+    {
+        return Err(invalid());
+    }
+    let image = decode_skin(png_bytes)?;
+    if matches!(model, Model::Slim) && image.height != 64 {
+        return Err(SkinError::InvalidInput(
+            "Slim skin upload requires a 64x64 PNG".into(),
+        ));
+    }
+    let skin_model = match model {
+        Model::Classic => "classic",
+        Model::Slim => "slim",
+    };
+    Ok(PreparedSkinUpload {
+        endpoint,
+        offline_username,
+        skin_model,
+        skin_sha256: digest(png_bytes),
+        session_token,
+        peer_id,
+        png_bytes,
+    })
+}
+
+fn valid_http_header_value(value: &str, maximum: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= maximum
+        && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
+fn write_skin_upload_request(
+    writer: &mut impl Write,
+    request: &PreparedSkinUpload<'_>,
+) -> crate::Result<()> {
+    let host = format!("{}:{}", request.endpoint.ip, request.endpoint.port);
+    let headers = format!(
+        "POST /api/v1/skins HTTP/1.1\r\nHost: {host}\r\nX-Session-Token: {}\r\nX-Peer-Id: {}\r\nX-Offline-Username: {}\r\nX-Skin-Model: {}\r\nX-Skin-Sha256: {}\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        request.session_token,
+        request.peer_id,
+        request.offline_username,
+        request.skin_model,
+        request.skin_sha256,
+        request.png_bytes.len()
+    );
+    writer.write_all(headers.as_bytes())?;
+    writer.write_all(request.png_bytes)?;
+    Ok(())
+}
+
+fn send_prepared_skin_upload(request: &PreparedSkinUpload<'_>) -> crate::Result<u16> {
+    let address = SocketAddr::V4(SocketAddrV4::new(
+        request.endpoint.ip,
+        request.endpoint.port,
+    ));
+    let mut stream = TcpStream::connect_timeout(&address, LAN_SKIN_HTTP_TIMEOUT)?;
+    stream.set_read_timeout(Some(LAN_SKIN_HTTP_TIMEOUT))?;
+    stream.set_write_timeout(Some(LAN_SKIN_HTTP_TIMEOUT))?;
+
+    request.write_http_request(&mut stream)?;
+
+    // Bound the response headers; no response body is needed by this client adapter.
+    let mut response = BufReader::new(stream).take((MAX_HTTP_RESPONSE_HEAD + 1) as u64);
+    let mut status_line = String::new();
+    let status_bytes = response.read_line(&mut status_line)?;
+    if status_bytes == 0 || status_bytes > MAX_HTTP_RESPONSE_HEAD {
+        return Err(SkinError::InvalidInput(
+            "invalid skin service HTTP response".into(),
+        ));
+    }
+    let mut fields = status_line.split_whitespace();
+    let protocol = fields.next().unwrap_or_default();
+    let status = fields
+        .next()
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or_else(|| SkinError::InvalidInput("invalid skin service HTTP status".into()))?;
+    if protocol != "HTTP/1.0" && protocol != "HTTP/1.1" {
+        return Err(SkinError::InvalidInput(
+            "unsupported skin service HTTP protocol".into(),
+        ));
+    }
+    let mut consumed = status_bytes;
+    loop {
+        let mut line = String::new();
+        let count = response.read_line(&mut line)?;
+        if count == 0 {
+            return Err(SkinError::InvalidInput(
+                "incomplete skin service HTTP response".into(),
+            ));
+        }
+        consumed += count;
+        if consumed > MAX_HTTP_RESPONSE_HEAD {
+            return Err(SkinError::InvalidInput(
+                "oversized skin service HTTP response".into(),
+            ));
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+    }
+    if !(200..300).contains(&status) {
+        return Err(SkinError::InvalidInput(format!(
+            "skin service rejected upload (HTTP {status})"
+        )));
+    }
+    Ok(status)
+}
+
+/// Upload only when both a LAN session token and peer ID exist. Missing session metadata
+/// is a no-op (Singleplayer, LAN disabled, or peer not joined); partial metadata is rejected.
+pub fn upload_lan_skin(
+    skin_service_root: Option<&str>,
+    session_token: Option<&str>,
+    peer_id: Option<&str>,
+    offline_username: &str,
+    model: &Model,
+    png_bytes: &[u8],
+) -> crate::Result<Option<u16>> {
+    match (session_token, peer_id) {
+        (None, None) => Ok(None),
+        (Some(token), Some(peer)) => {
+            let root = skin_service_root.ok_or_else(|| {
+                SkinError::InvalidInput(
+                    "LAN skin service root is required for an active peer session".into(),
+                )
+            })?;
+            let request =
+                prepare_skin_upload(root, token, peer, offline_username, model, png_bytes)?;
+            send_prepared_skin_upload(&request).map(Some)
+        }
+        _ => Err(SkinError::InvalidInput(
+            "LAN skin upload requires both session token and peer ID".into(),
+        )),
+    }
+}
+
+/// Configure the Forge CustomSkinLoader provider sources for a launch.
+/// Passing None is the explicit Singleplayer/LAN-off path and removes any stale LAN root.
+pub fn configure_forge(
+    game_dir: &Path,
+    model: &Model,
+    skin_service_root: Option<&str>,
+) -> crate::Result<()> {
     use serde_json::{json, Value};
+    let lan_endpoint = skin_service_root
+        .map(parse_private_lan_skin_root)
+        .transpose()?;
     let root = game_dir.join("CustomSkinLoader");
     let config = root.join("CustomSkinLoader.json");
     let extras = root.join("ExtraList");
@@ -421,28 +684,46 @@ pub fn configure_forge_local(game_dir: &Path, model: &Model) -> crate::Result<()
         let sources = value["loadlist"]
             .as_array()
             .ok_or_else(|| SkinError::InvalidInput("invalid managed skin configuration".into()))?;
-        if sources.len() != 1
-            || sources[0]["name"] != CONFIG_NAME
-            || sources[0]["type"] != "Legacy"
-            || sources[0]["skin"] != CONFIG_SKIN
-            || !sources[0]["cape"].is_null()
-            || !sources[0]["elytra"].is_null()
-        {
+        let local_owned = !sources.is_empty()
+            && sources[0]["name"] == CONFIG_NAME
+            && sources[0]["type"] == "Legacy"
+            && sources[0]["skin"] == CONFIG_SKIN
+            && sources[0]["model"]
+                .as_str()
+                .is_some_and(|m| m == "default" || m == "slim")
+            && sources[0]["checkPNG"] == false
+            && sources[0]["cape"].is_null()
+            && sources[0]["elytra"].is_null();
+        let lan_owned = sources.len() == 2
+            && sources[1]["name"] == CONFIG_LAN_NAME
+            && sources[1]["type"] == "CustomSkinAPI"
+            && sources[1]["root"]
+                .as_str()
+                .is_some_and(|value| parse_private_lan_skin_root(value).is_ok());
+        if !local_owned || (sources.len() != 1 && !lan_owned) {
             return Err(SkinError::InvalidInput(
-                "managed skin source was changed".into(),
+                "managed skin sources were changed".into(),
             ));
         }
         value
     } else {
         json!({"loadlist": []})
     };
-    value["loadlist"] = json!([{
+    let mut loadlist = vec![json!({
         "name": CONFIG_NAME,
         "type": "Legacy",
         "skin": CONFIG_SKIN,
         "model": model,
         "checkPNG": false
-    }]);
+    })];
+    if let (Some(service_root), Some(_)) = (skin_service_root, lan_endpoint) {
+        loadlist.push(json!({
+            "name": CONFIG_LAN_NAME,
+            "type": "CustomSkinAPI",
+            "root": service_root
+        }));
+    }
+    value["loadlist"] = Value::Array(loadlist);
     value["enableCape"] = json!(false);
     value["forceLoadAllTextures"] = json!(false);
     value["enableLocalProfileCache"] = json!(false);
@@ -458,4 +739,9 @@ pub fn configure_forge_local(game_dir: &Path, model: &Model) -> crate::Result<()
         return Ok(());
     }
     crate::atomic_write(&config, &serde_json::to_vec_pretty(&value)?)
+}
+
+/// Backwards-compatible local-only helper. It also strips a previous LAN source/root.
+pub fn configure_forge_local(game_dir: &Path, model: &Model) -> crate::Result<()> {
+    configure_forge(game_dir, model, None)
 }
