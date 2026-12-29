@@ -750,22 +750,23 @@ mod tests {
                 if matches!(offset, 196 | 197) {
                     return Ok((403, "denied".into()));
                 }
-                let hashes = if offset == 198 {
-                    serde_json::json!([])
-                } else {
-                    serde_json::json!([{
-                        "algo": 1,
-                        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                    }])
-                };
+                let hashes = serde_json::json!([{
+                    "algo": 1,
+                    "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }]);
                 let version = if offset == 199 { "1.20.1" } else { "1.16.5" };
+                let download_url = if offset == 198 {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::json!("https://edge.forgecdn.net/files/1/2/fixture.jar")
+                };
                 let body = serde_json::json!({
                     "data": {
                         "modId": project, "id": file,
                         "fileName": format!("fixture-{project}.jar"),
                         "fileLength": 1024,
                         "gameVersions": [version, "Forge"],
-                        "downloadUrl": "https://edge.forgecdn.net/files/1/2/fixture.jar",
+                        "downloadUrl": download_url,
                         "hashes": hashes,
                         "dependencies": []
                     }
