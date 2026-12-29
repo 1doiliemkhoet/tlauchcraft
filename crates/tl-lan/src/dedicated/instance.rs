@@ -131,7 +131,6 @@ pub fn create_instance(
     Ok(paths)
 }
 
-
 /// Lists only validated server instances directly beneath dedicated_root.
 /// Reparse points, symlinks, malformed manifests and directories escaping the root are ignored.
 pub fn list_instances(dedicated_root: &Path) -> Result<Vec<DedicatedServerManifest>> {
@@ -161,7 +160,9 @@ pub fn list_instances(dedicated_root: &Path) -> Result<Vec<DedicatedServerManife
         };
         let manifest_path = canonical.join("server.json");
         let manifest_meta = match fs::symlink_metadata(&manifest_path) {
-            Ok(meta) if meta.is_file() && !super::safe_fs::metadata_is_link_or_reparse(&meta) => meta,
+            Ok(meta) if meta.is_file() && !super::safe_fs::metadata_is_link_or_reparse(&meta) => {
+                meta
+            }
             _ => continue,
         };
         let _ = manifest_meta;
@@ -275,7 +276,13 @@ mod tests {
         fs::create_dir(tmp.path().join("invalid")).unwrap();
         fs::write(tmp.path().join("invalid/server.json"), b"{not json").unwrap();
         let listed = list_instances(tmp.path()).unwrap();
-        assert_eq!(listed.iter().map(|item| item.server_id.as_str()).collect::<Vec<_>>(), vec!["alpha", "zeta"]);
+        assert_eq!(
+            listed
+                .iter()
+                .map(|item| item.server_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "zeta"]
+        );
     }
 
     #[test]
@@ -285,12 +292,15 @@ mod tests {
         create_instance(outside.path(), "outside", "Outside").unwrap();
         let link = tmp.path().join("linked");
         #[cfg(windows)]
-        if std::os::windows::fs::symlink_dir(outside.path().join("outside"), &link).is_err() { return; }
+        if std::os::windows::fs::symlink_dir(outside.path().join("outside"), &link).is_err() {
+            return;
+        }
         #[cfg(unix)]
-        if std::os::unix::fs::symlink(outside.path().join("outside"), &link).is_err() { return; }
+        if std::os::unix::fs::symlink(outside.path().join("outside"), &link).is_err() {
+            return;
+        }
         #[cfg(not(any(windows, unix)))]
         return;
         assert!(list_instances(tmp.path()).unwrap().is_empty());
     }
-
 }
