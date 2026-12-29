@@ -559,6 +559,7 @@ fn handle_connection(shared: &Arc<Shared>, remote: SocketAddr, stream: &mut TcpS
                 Err(SkinServiceError::QuotaExceeded) => Response::empty(413),
                 Err(SkinServiceError::Stopped) => Response::empty(503),
                 Err(SkinServiceError::Io(_)) => Response::empty(500),
+                Err(SkinServiceError::InvalidBind(_)) => Response::empty(500),
             }
         }
         ("GET", _) if path.starts_with("/textures/") => {
