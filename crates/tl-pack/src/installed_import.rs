@@ -628,7 +628,10 @@ fn validate_local_mod_metadata(path: &Path) -> Result<u64, String> {
     no_symlink_ancestors(path)?;
     let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !metadata.file_type().is_file() || metadata.len() == 0 || metadata.len() > MAX_MOD_BYTES {
-        return Err(format!("Invalid local mod file size/type: {}", path.display()));
+        return Err(format!(
+            "Invalid local mod file size/type: {}",
+            path.display()
+        ));
     }
     Ok(metadata.len())
 }
@@ -710,13 +713,17 @@ fn copy_verified_local_mod(
             if count == 0 {
                 break;
             }
-            copied = copied.checked_add(count as u64).ok_or("local mod byte overflow")?;
+            copied = copied
+                .checked_add(count as u64)
+                .ok_or("local mod byte overflow")?;
             if copied > expected.0 {
                 return Err("source grew during copy".into());
             }
             sha1.update(&buffer[..count]);
             sha256.update(&buffer[..count]);
-            output.write_all(&buffer[..count]).map_err(|e| e.to_string())?;
+            output
+                .write_all(&buffer[..count])
+                .map_err(|e| e.to_string())?;
         }
         output.flush().map_err(|e| e.to_string())?;
         output.sync_all().map_err(|e| e.to_string())?;
@@ -752,7 +759,11 @@ fn copy_verified_local_mod(
 }
 
 fn expected_to_owned(expected: (u64, &str, &str)) -> (u64, String, String) {
-    (expected.0, expected.1.to_ascii_lowercase(), expected.2.to_ascii_lowercase())
+    (
+        expected.0,
+        expected.1.to_ascii_lowercase(),
+        expected.2.to_ascii_lowercase(),
+    )
 }
 
 /// Fail-closed selection validation. May be used for UI preflight before any
