@@ -1176,6 +1176,25 @@ mod tests {
     }
 
     #[test]
+    fn local_mod_copy_never_removes_an_existing_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source.jar");
+        let target = temp.path().join("stage/mods/source.jar");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&source, b"source bytes").unwrap();
+        fs::write(&target, b"pre-existing bytes").unwrap();
+        let expected = observed_hashes(&source).unwrap();
+        let result = copy_verified_local_mod(
+            &source,
+            &target,
+            (expected.0, &expected.1, &expected.2),
+            &AtomicBool::new(false),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"pre-existing bytes");
+    }
+
+    #[test]
     fn unsafe_filename_refused() {
         let bad: LocalProfile = serde_json::from_str(r#"{"installedAddons":[{"addonID":12,"installedFile":{"id":34,"fileName":"../evil.jar"}}]}"#).unwrap();
         assert!(checked_names(&bad, &pack()).is_err());
