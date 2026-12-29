@@ -12,7 +12,9 @@
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::{env, fs, path::PathBuf, sync::atomic::AtomicBool};
-    use tl_pack::{forge_official::prepare_official_windows_1165_with_metrics, metrics::ImportMetrics};
+    use tl_pack::{
+        forge_official::prepare_official_windows_1165_with_metrics, metrics::ImportMetrics,
+    };
 
     let args = env::args().collect::<Vec<_>>();
     if args.len() != 4 || args[3] != "--approve-official-processors" {
@@ -24,7 +26,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(&args[1]);
     let java = PathBuf::from(&args[2]);
     if !root.is_absolute() || root.exists() || !java.is_absolute() || !java.is_file() {
-        return Err("fresh absolute benchmark root and existing absolute Java executable required".into());
+        return Err(
+            "fresh absolute benchmark root and existing absolute Java executable required".into(),
+        );
     }
     fs::create_dir(&root)?;
     let cancelled = AtomicBool::new(false);
