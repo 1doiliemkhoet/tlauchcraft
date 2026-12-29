@@ -71,7 +71,14 @@ try {
     $versionRawSha1 = (Get-FileHash -LiteralPath $versionPath -Algorithm SHA1).Hash.ToLowerInvariant()
     $canonicalScript = 'import json,sys,hashlib; b=json.dumps(json.load(open(sys.argv[1],encoding="utf-8")),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8"); print(hashlib.sha1(b).hexdigest())'
     $versionCanonicalSha1 = (& python -c $canonicalScript $versionPath | Select-Object -Last 1).Trim()
-    if ($LASTEXITCODE -ne 0 -or $versionCanonicalSha1 -notmatch '^[0-9a-f]{40}
+    if ($LASTEXITCODE -ne 0 -or $versionCanonicalSha1 -notmatch '^[0-9a-f]{40}$') {
+        throw 'Unable to calculate canonical version.json SHA-1 with Python'
+    }
+    if ($profileSha1 -cne '264c35035192059f9ca3313461c7dc5ef222380e' -or
+        $versionRawSha1 -cne '7df0e0f336b41bda764f1e863b56872faee1caf8' -or
+        $versionCanonicalSha1 -cne '5d364cc8a019074aaf84198e722187e784520790') {
+        throw 'Official Forge 47.4.10 profile/version metadata fingerprint mismatch'
+    }
     foreach ($raw in @($profile.processors)) {
         $sidesProperty = $raw.PSObject.Properties['sides']
         $sides = @()
