@@ -151,6 +151,15 @@ pub enum ProcessorExecutionProvenance {
     VerifiedCacheRestore,
 }
 
+/// Outcome of the cache lookup. This is telemetry, never a verification token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProcessorCacheDisposition {
+    Hit,
+    Miss,
+    Invalidated,
+    Unsupported,
+}
+
 /// The complete six-part identity of a Forge 1.20.1 processor-output cache.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForgeProcessorCacheKey {
@@ -204,10 +213,7 @@ impl VerifiedProcessorExecution {
     /// Explicitly opted-in, official/pinned Forge 1.16.5 host-consent path.
     /// The Windows Job Object contains process lifetime/descendants only; it is
     /// NOT a network or filesystem sandbox and does not isolate user files.
-    /// This host path is distinct from the separately managed offline
-    /// VirtualBox runner, whose VM boundary is responsible for network/file isolation.
-    /// Installer/profile metadata are pinned and upstream processor JARs rehashed.
-    #[cfg(windows)]
+     #[cfg(windows)]
     #[allow(clippy::too_many_arguments)]
     pub fn run_official_windows_1165(
         selection: &PackForgeSelection,
@@ -219,6 +225,47 @@ impl VerifiedProcessorExecution {
         explicit_user_consent: bool,
         cancel: &AtomicBool,
     ) -> Result<Self, LoaderError> {
+        Self::run_official_windows_1165_inner(
+            selection, official_installer, profile_json, derived, bindings,
+            approved_java_sha1, explicit_user_consent, cancel, None,
+        ).map(|(execution, _)| execution)
+    }
+
+    /// Cache-aware Forge runner. The opaque proof is still constructed only
+    /// inside tl-loader; callers receive the same sealed VerifiedProcessorExecution.
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_official_windows_1165_with_cache(
+        selection: &PackForgeSelection,
+        official_installer: &Path,
+        profile_json: &str,
+        derived: &Value,
+        bindings: &ForgeBindings,
+        approved_java_sha1: &str,
+        explicit_user_consent: bool,
+        cancel: &AtomicBool,
+        cache_root: &Path,
+        cache_key: &ForgeProcessorCacheKey,
+    ) -> Result<(Self, ProcessorCacheDisposition), LoaderError> {
+        Self::run_official_windows_1165_inner(
+            selection, official_installer, profile_json, derived, bindings,
+            approved_java_sha1, explicit_user_consent, cancel, Some((cache_root, cache_key)),
+        )
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    fn run_official_windows_1165_inner(
+        selection: &PackForgeSelection,
+        official_installer: &Path,
+        profile_json: &str,
+        derived: &Value,
+        bindings: &ForgeBindings,
+        approved_java_sha1: &str,
+        explicit_user_consent: bool,
+        cancel: &AtomicBool,
+        cache: Option<(&Path, &ForgeProcessorCacheKey)>,
+    ) -> Result<(Self, ProcessorCacheDisposition), LoaderError> {
         let release = crate::forge_family::reviewed_forge_release(
             &selection.minecraft_version,
             &selection.forge_version,
@@ -250,7 +297,23 @@ impl VerifiedProcessorExecution {
         if request.processors.len() != release.processor_count() {
             return Err(LoaderError::NeedsInstallerExecution);
         }
-        let mut report = run_verified_processors(&request);
+        let mut cache_disposition = ProcessorCacheDisposition::Miss;
+        if let Some((cache_root, cache_key)) = cache {
+            match Self::restore_verified_processor_execution_from_cache(&request, cache_root, cache_key) {
+                Ok(restored) => return Ok((restored, ProcessorCacheDisposition::Hit)),
+                Err(error) => {
+                    let disposition = if matches!(error, LoaderError::UnsupportedReleaseForCacheRestore { .. }) {
+                        ProcessorCacheDisposition::Unsupported
+                    } else if cache_root.exists() {
+                        ProcessorCacheDisposition::Invalidated
+                    } else {
+                        ProcessorCacheDisposition::Miss
+                    };
+                    // Cache errors never authorize execution. They only select
+                    // the normal, independently verified fresh processor path.
+                    let _ = error;
+                    cache_disposition = disposition;
+                            let mut report = run_verified_processors(&request);
         let permit = ExecutionPermit {
             approved_executable_sha1s: request
                 .processors
@@ -283,6 +346,14 @@ impl VerifiedProcessorExecution {
             || report.exit_codes.iter().any(|x| *x != Some(0))
         {
             return Err(LoaderError::NeedsInstallerExecution);
+        }
+        report.outcome = ProcessorOutcome::Verified;
+        Ok((Self {
+            request,
+            report,
+            provenance: ProcessorExecutionProvenance::FreshProcessorExecution,
+        }, cache_disposition))
+        }eedsInstallerExecution);
         }
         report.outcome = ProcessorOutcome::Verified;
         Ok(Self {
