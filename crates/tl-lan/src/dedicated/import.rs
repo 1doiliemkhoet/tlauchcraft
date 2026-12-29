@@ -215,6 +215,13 @@ fn verify_extracted_tree(root: &Path) -> Result<()> {
 /// in a sibling staging directory; the old server-pack is retained until the staged
 /// directory has passed validation and is ready to commit. Any failure rolls back.
 pub fn import_server_pack(instance_root: &Path, archive: &Path) -> Result<PathBuf> {
+    import_server_pack_with_progress(instance_root, archive, |_| {})
+}
+
+pub fn import_server_pack_with_progress<F>(instance_root: &Path, archive: &Path, on_progress: F) -> Result<PathBuf>
+where
+    F: Fn(ImportProgress),
+{
     reject_link(instance_root)?;
     let root = fs::canonicalize(instance_root)?;
     if !root.is_dir() {
@@ -243,8 +250,11 @@ pub fn import_server_pack(instance_root: &Path, archive: &Path) -> Result<PathBu
     fs::create_dir(&staging_root)?;
     let result = (|| -> Result<()> {
         fs::create_dir(&staging_pack)?;
-        extract_archive(&archive, &staging_pack)?;
+        on_progress(ImportProgress { stage: "extracting".into(), entries_processed: 0, total_entries: 0, bytes_extracted: 0 });
+        extract_archive(&archive, &staging_pack, &on_progress)?;
+        on_progress(ImportProgress { stage: "validating".into(), entries_processed: 0, total_entries: 0, bytes_extracted: 0 });
         verify_extracted_tree(&staging_pack)?;
+        on_progress(ImportProgress { stage: "publishing".into(), entries_processed: 0, total_entries: 0, bytes_extracted: 0 });
         if target.exists() {
             fs::rename(&target, &rollback)?;
         }
@@ -264,6 +274,7 @@ pub fn import_server_pack(instance_root: &Path, archive: &Path) -> Result<PathBu
         let _ = fs::rename(&rollback, &target);
     }
     result?;
+    on_progress(ImportProgress { stage: "completed".into(), entries_processed: 0, total_entries: 0, bytes_extracted: 0 });
     Ok(target)
 }
 
@@ -478,5 +489,17 @@ mod tests {
         let error = import_server_pack(tmp.path(), &bad).unwrap_err();
         assert_eq!(error.code(), "INVALID_SERVER_PACK");
         assert!(tmp.path().join("server-pack/keep.txt").is_file());
+    }
+    #[test]
+    fn import_with_progress_reports_entries_bytes_and_phases() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("server-pack")).unwrap();
+        let zip = fixture(tmp.path(), "mods/test.jar", 0);
+        let mut updates = Vec::new();
+        import_server_pack_with_progress(tmp.path(), &zip, |progress| updates.push(progress)).unwrap();
+        assert!(updates.iter().any(|item| item.stage == "extracting" && item.entries_processed == 1 && item.total_entries == 1 && item.bytes_extracted > 0));
+        assert!(updates.iter().any(|item| item.stage == "validating"));
+        assert!(updates.iter().any(|item| item.stage == "publishing"));
+        assert!(updates.iter().any(|item| item.stage == "completed"));
     }
 }
