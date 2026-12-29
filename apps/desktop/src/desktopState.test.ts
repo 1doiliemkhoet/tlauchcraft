@@ -139,3 +139,27 @@ describe('blocked CurseForge mod safety state', () => {
     expect(blockedModStatus(denied)).toContain('HTTP 403');
   });
 });
+
+describe('Trusted LAN Skin Sync opt-in UI states and diagnostics', () => {
+  it('keeps Host and Guest modes distinct and never upgrades to in-game verified', async () => {
+    const { lanSkinModeLabel, lanSkinConfiguredLabel } = await import('./desktopState');
+    expect(lanSkinModeLabel('host')).toBe('Host');
+    expect(lanSkinModeLabel('guest')).toBe('Guest');
+    expect(lanSkinConfiguredLabel(true)).toBe('LAN Skin Configured (Unverified in-game)');
+    expect(lanSkinConfiguredLabel(false)).toBe('LAN Skin inactive');
+  });
+  it('redacts session tokens from diagnostic text', async () => {
+    const { redactLanSkinSecrets } = await import('./desktopState');
+    expect(redactLanSkinSecrets('join failed token=super-secret', ['super-secret']))
+      .toBe('join failed token=[REDACTED]');
+    expect(redactLanSkinSecrets('ordinary error', ['super-secret'])).toBe('ordinary error');
+  });
+  it('maps documented HTTP join/upload failures to explicit user-facing messages', async () => {
+    const { lanSkinHttpError } = await import('./desktopState');
+    expect(lanSkinHttpError(400)).toContain('HTTP 400');
+    expect(lanSkinHttpError(401)).toContain('Token rejected');
+    expect(lanSkinHttpError(403)).toContain('denied');
+    expect(lanSkinHttpError(409)).toContain('already joined');
+    expect(lanSkinHttpError(413)).toContain('quota');
+  });
+});
