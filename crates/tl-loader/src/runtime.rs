@@ -395,6 +395,26 @@ impl VerifiedProcessorExecution {
     }
 }
 
+fn safe_cache_relative(path: &str) -> Result<(), LoaderError> {
+    if path.is_empty()
+        || path.len() > 4096
+        || path.starts_with('/')
+        || path.contains('\\\\')
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|part| {
+            part.is_empty()
+                || part == "."
+                || part == ".."
+                || part.contains(':')
+                || part.ends_with('.')
+                || part.ends_with(' ')
+        })
+    {
+        return Err(LoaderError::InvalidInput);
+    }
+    Ok(())
+}
+
 fn restore_verified_processor_execution_from_cache_with_pins(
     request: &ProcessorRunRequest,
     cache_root: &Path,
@@ -424,7 +444,7 @@ fn restore_verified_processor_execution_from_cache_with_pins(
     let mut declared = std::collections::BTreeMap::new();
     for processor in &request.processors {
         for output in &processor.outputs {
-            safe_stage_relative(&output.relative_path)?;
+            safe_cache_relative(&output.relative_path)?;
             if declared
                 .insert(output.relative_path.as_str(), output.sha1.as_str())
                 .is_some()
