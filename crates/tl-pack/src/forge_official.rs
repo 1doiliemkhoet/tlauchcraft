@@ -607,6 +607,19 @@ mod tests {
     }
 
     #[test]
+    fn supported_forge_1201_patch_regressions_remain_pinned() {
+        for forge in ["47.4.0", "47.4.10"] {
+            ensure_supported_forge_release("1.20.1", forge)
+                .unwrap_or_else(|error| panic!("Forge 1.20.1/{forge} unexpectedly rejected: {error}"));
+            assert_eq!(
+                required_forge_java_major("1.20.1", forge).unwrap(),
+                17,
+                "Java compatibility changed for Forge {forge}"
+            );
+        }
+    }
+
+    #[test]
     fn direct_java_executable_remains_usable() {
         let temp = tempfile::tempdir().unwrap();
         let java = temp.path().join("java.exe");
