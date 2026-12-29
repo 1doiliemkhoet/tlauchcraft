@@ -615,7 +615,7 @@ pub fn prepare_official_windows_1165_with_metrics(
     ] {
         data.insert(key.into(), BoundValue::Staged(rel.into()));
     }
-    if release.minecraft == "1.20.1" && cfg!(target_arch = "x86_64") {
+    if release.minecraft == "1.20.1" {
         for (key, relative) in [
             ("MOJMAPS", "generated/mojmaps.txt"),
             ("MERGED_MAPPINGS", "generated/merged-mappings.txt"),
@@ -647,7 +647,7 @@ pub fn prepare_official_windows_1165_with_metrics(
         pack_archive_sha256: archive_sha256.to_owned(),
     };
     let processor_started = std::time::Instant::now();
-    let (executed, cache_disposition) = if release.minecraft == "1.20.1" {
+    let (executed, cache_disposition) = if release.minecraft == "1.20.1" && cfg!(target_arch = "x86_64") {
         let cache_key = ForgeProcessorCacheKey {
             mc_version: release.minecraft.into(),
             forge_version: release.forge.into(),
