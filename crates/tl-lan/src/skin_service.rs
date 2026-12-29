@@ -16,7 +16,6 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
-use uuid::Uuid;
 
 const MAX_PNG: usize = 2 * 1024 * 1024;
 const MAX_DISK: usize = 32 * 1024 * 1024;
@@ -147,7 +146,7 @@ fn start_session_inner(config: SessionConfig, allow_loopback: bool) -> SkinResul
     let address = listener.local_addr()?;
     let root = format!("http://{}:{}/", address.ip(), address.port());
     let token = random_session_token()?;
-    let storage_dir = std::env::temp_dir().join(format!("tl-lan-skins-{}", Uuid::new_v4()));
+    let storage_dir = std::env::temp_dir().join(format!("tl-lan-skins-{}", random_session_token()?));
     fs::create_dir_all(&storage_dir)?;
     let shared = Arc::new(Shared {
         token: token.clone(),
@@ -304,7 +303,7 @@ fn handle_connection(shared: &Arc<Shared>, remote: SocketAddr, stream: &mut TcpS
                 return Response::empty(409);
             }
             if registry.peers.len() >= MAX_PEERS { return Response::empty(413); }
-            let peer_id = Uuid::new_v4().simple().to_string();
+            let peer_id = random_session_token()?;
             registry.usernames.insert(request.offline_username.to_ascii_lowercase(), peer_id.clone());
             registry.peers.insert(peer_id.clone(), Peer { username: request.offline_username, remote_ip });
             Response::json(201, serde_json::to_value(JoinResponse { peer_id, skin_service_root: shared.root.clone() }).unwrap())
