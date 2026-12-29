@@ -3720,6 +3720,16 @@ dependencies = [
 
 
 [[package]]
+name = "tl-lan"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "tl-core",
+]
+
+[[package]]
 name = "tl-pack"
 version = "0.1.0"
 dependencies = [
@@ -3775,6 +3785,7 @@ dependencies = [
  "tauri-utils",
  "tl-core",
  "tl-game",
+ "tl-lan",
  "tl-pack",
  "tl-skin",
  "tl-storage",
