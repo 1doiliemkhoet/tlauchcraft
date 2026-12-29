@@ -1,0 +1,28 @@
+name: Forge 1.20.1-47.4.10 official installer audit
+
+on:
+  push:
+    branches: [feat/tl-03-forge-1201-47410]
+    paths:
+      - 'crates/tl-loader/tests/audit-forge-1201-47410.ps1'
+      - '.github/workflows/forge-1201-47410-audit.yml'
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'crates/tl-loader/**'
+      - '.github/workflows/forge-1201-47410-audit.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Official Forge installer metadata audit (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Audit exact official Maven installer bytes and metadata
+        shell: pwsh
+        run: ./crates/tl-loader/tests/audit-forge-1201-47410.ps1
