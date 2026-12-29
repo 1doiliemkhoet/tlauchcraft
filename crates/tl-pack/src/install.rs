@@ -14,7 +14,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Mutex, OnceLock,
+    },
     time::Duration,
 };
 
@@ -59,6 +62,28 @@ pub struct StageReport {
     pub ready: bool,
 }
 const MAX_MOD_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Keep network connections pooled across all CurseForge file downloads.
+fn download_http_client() -> Result<&'static reqwest::blocking::Client, String> {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(180))
+        .pool_max_idle_per_host(8)
+        .build()
+        .map_err(|_| "network client initialization failed".to_string())?;
+    let _ = CLIENT.set(client);
+    CLIENT
+        .get()
+        .ok_or_else(|| "network client initialization failed".to_string())
+}
+
+/// A conservative fixed cap; result ordering is restored to manifest order.
+const MAX_PARALLEL_MOD_DOWNLOADS: usize = 4;
+
 
 /// Validate the transfer using official size and SHA-1 when available.
 /// A computed SHA-256 is recorded even when upstream publishes no hash.
@@ -154,8 +179,17 @@ fn fetch_verified_origin(
             Err(_) => {}
         }
         // Rebuild request per attempt; no body, cookies, credentials or redirects.
-        // Sleep is short and capped. Cancellation is checked again before retry.
-        std::thread::sleep(Duration::from_millis(200 * (attempt + 1)));
+        // Wait in short slices so cancellation does not wait for the whole backoff.
+        let delay = Duration::from_millis(200 * (attempt + 1));
+        let deadline = std::time::Instant::now() + delay;
+        while std::time::Instant::now() < deadline {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            std::thread::sleep(Duration::from_millis(25).min(
+                deadline.saturating_duration_since(std::time::Instant::now()),
+            ));
+        }
     }
     Err("mod download attempts exhausted".into())
 }
@@ -201,13 +235,9 @@ fn download_file(
     if part.exists() {
         return Err("partial download collision".into());
     }
-    let client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(180))
-        .build()
-        .map_err(|_| "network client initialization failed")?;
+    let client = download_http_client()?;
     // The CDN request contains no CurseForge key or Authorization header.
-    let response = fetch_verified_origin(&client, url, cancelled)?;
+    let response = fetch_verified_origin(client, url, cancelled)?;
     let mut out = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -244,6 +274,51 @@ fn download_file(
 
 /// Starts a new staging transaction, retains incomplete staging on failure for
 /// diagnosis/manual repair, and reports EVERY required missing mod.
+/// Download a set of distinct manifest destinations with bounded worker count.
+/// The input and output vectors retain manifest order regardless of completion order.
+fn download_files_bounded(
+    files: &[&CurseForgeFile],
+    stage: &Path,
+    cancelled: &AtomicBool,
+) -> Vec<Result<InstalledMod, String>> {
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(
+        (0..files.len())
+            .map(|_| None)
+            .collect::<Vec<Option<Result<InstalledMod, String>>>>(),
+    );
+    let workers = MAX_PARALLEL_MOD_DOWNLOADS.min(files.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                if index >= files.len() {
+                    break;
+                }
+                let result = if cancelled.load(Ordering::Relaxed) {
+                    Err("cancelled".into())
+                } else {
+                    download_file(files[index], stage, cancelled)
+                };
+                if let Ok(mut slots) = results.lock() {
+                    slots[index] = Some(result);
+                } else {
+                    break;
+                }
+            });
+        }
+    });
+    results
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .into_iter()
+        .map(|slot| slot.unwrap_or_else(|| Err("download worker did not produce a result".into())))
+        .collect()
+}
+
 /// Caller must never treat a staged directory as a playable, READY instance.
 pub fn stage_curseforge_downloads(
     archive: &Path,
@@ -334,6 +409,7 @@ pub fn stage_curseforge_downloads(
         })
         .collect::<Vec<_>>();
     let mut failures = Vec::new();
+    let mut downloadable = Vec::new();
     for (declared, file) in metadata.files.iter().zip(&resolved.files) {
         if declared.project_id != Some(file.project_id)
             || declared.file_id != Some(file.file_id)
@@ -344,17 +420,6 @@ pub fn stage_curseforge_downloads(
                 file.project_id, file.file_id
             ));
             break;
-        }
-        if cancelled.load(Ordering::Relaxed) {
-            return Ok(StageReport {
-                status: InstallStatus::Cancelled,
-                installed,
-                blocked,
-                blocked_mods,
-                failures,
-                staging_path: new_staging.display().to_string(),
-                ready: false,
-            });
         }
         if file.availability != FileAvailability::Available {
             blocked.push(format!(
@@ -377,23 +442,41 @@ pub fn stage_curseforge_downloads(
                 reason: file.reason.clone(),
                 can_manual_import: file.allows_manual_import(),
             });
-            continue;
+        } else {
+            downloadable.push(file);
         }
-        match download_file(file, new_staging, cancelled) {
+    }
+    if !failures.is_empty() {
+        return Ok(StageReport {
+            status: InstallStatus::Failed,
+            installed,
+            blocked,
+            blocked_mods,
+            failures,
+            staging_path: new_staging.display().to_string(),
+            ready: false,
+        });
+    }
+
+    let results = download_files_bounded(&downloadable, new_staging, cancelled);
+    let mut was_cancelled = cancelled.load(Ordering::Relaxed);
+    for (file, result) in downloadable.iter().zip(results) {
+        match result {
             Ok(item) => installed.push(item),
-            Err(e) if e == "cancelled" => {
-                return Ok(StageReport {
-                    status: InstallStatus::Cancelled,
-                    installed,
-                    blocked,
-                    blocked_mods,
-                    failures,
-                    staging_path: new_staging.display().to_string(),
-                    ready: false,
-                })
-            }
-            Err(e) => failures.push(format!("{}:{} {e}", file.project_id, file.file_id)),
+            Err(error) if error == "cancelled" => was_cancelled = true,
+            Err(error) => failures.push(format!("{}:{} {error}", file.project_id, file.file_id)),
         }
+    }
+    if was_cancelled {
+        return Ok(StageReport {
+            status: InstallStatus::Cancelled,
+            installed,
+            blocked,
+            blocked_mods,
+            failures,
+            staging_path: new_staging.display().to_string(),
+            ready: false,
+        });
     }
     Ok(StageReport {
         status: if failures.is_empty() {
