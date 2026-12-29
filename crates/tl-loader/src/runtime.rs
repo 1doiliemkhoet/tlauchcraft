@@ -736,7 +736,7 @@ fn reject_protected_storage_path(path: &Path) -> Result<(), LoaderError> {
     // or trailing-space aliases.
     let raw = path.as_os_str().to_string_lossy().replace('\\', "/");
     if raw.split('/').any(|component| {
-        let component = component.trim_end_matches(|ch| ch == '.' || ch == ' ');
+        let component = component.trim_end_matches(['.', ' ']);
         component.eq_ignore_ascii_case("worlds") || component.eq_ignore_ascii_case("profiles")
     }) {
         return Err(LoaderError::InvalidMetadata(
