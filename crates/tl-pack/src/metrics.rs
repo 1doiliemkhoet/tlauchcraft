@@ -4,6 +4,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessorProvenance {
+    FreshProcessorExecution,
+    VerifiedCacheRestore,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportPhase {
@@ -23,6 +30,8 @@ pub struct PhaseMetrics {
     pub files: u64,
     pub cache_hits: u64,
     pub cache_misses: u64,
+    pub cache_invalidated: u64,
+    pub processor_provenance: Option<ProcessorProvenance>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +58,24 @@ impl ImportMetrics {
         } else {
             entry.cache_misses = entry.cache_misses.saturating_add(1);
         }
+    }
+
+    pub fn record_processor_cache(
+        &mut self,
+        hit: bool,
+        invalidated: bool,
+        provenance: ProcessorProvenance,
+    ) {
+        let entry = self.phases.entry(ImportPhase::ForgeProcessor).or_default();
+        if hit {
+            entry.cache_hits = entry.cache_hits.saturating_add(1);
+        } else {
+            entry.cache_misses = entry.cache_misses.saturating_add(1);
+        }
+        if invalidated {
+            entry.cache_invalidated = entry.cache_invalidated.saturating_add(1);
+        }
+        entry.processor_provenance = Some(provenance);
     }
 }
 
