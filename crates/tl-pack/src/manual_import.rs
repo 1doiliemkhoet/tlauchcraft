@@ -351,9 +351,7 @@ mod tests {
         denied.sha1 = None;
         denied.expected_size = None;
         denied.availability = FileAvailability::MetadataDenied403;
-        assert!(
-            import_restricted_mod(&source, &stage, &denied, &AtomicBool::new(false)).is_err()
-        );
+        assert!(import_restricted_mod(&source, &stage, &denied, &AtomicBool::new(false)).is_err());
         assert!(!stage.join("mods").exists());
     }
 }

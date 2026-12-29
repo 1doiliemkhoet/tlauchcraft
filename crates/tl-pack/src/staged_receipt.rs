@@ -342,8 +342,7 @@ mod tests {
         let denied = &mut resolved.files[0];
         denied.file_name = None;
         denied.download_url = None;
-        denied.project_page_url =
-            Some("https://www.curseforge.com/minecraft/mc-mods/sample".into());
+        denied.project_page_url = Some("https://www.curseforge.com/minecraft/mc-mods/sample".into());
         denied.sha1 = None;
         denied.expected_size = None;
         denied.availability = FileAvailability::MetadataDenied403;
@@ -355,5 +354,4 @@ mod tests {
         assert!(!receipt.instance_ready);
         assert!(!receipt.forge_runtime_verified);
     }
-
 }
