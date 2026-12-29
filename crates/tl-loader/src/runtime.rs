@@ -1465,10 +1465,7 @@ mod tests {
         let contents = [
             ("generated/client-slim.jar", b"slim fixture".as_slice()),
             ("generated/client-extra.jar", b"extra fixture".as_slice()),
-            (
-                "generated/forge-client.jar",
-                b"patched fixture".as_slice(),
-            ),
+            ("generated/forge-client.jar", b"patched fixture".as_slice()),
         ];
         let pins: Vec<(&str, String)> = contents
             .iter()
