@@ -68,14 +68,17 @@ export default function DedicatedServerPanel() {
     let unsubscribe:(()=>void)|undefined;
     let active=true;
     void subscribeDedicatedServerEvents((name,payload:any)=>{
-      if(!active || payload?.server_id!==serverId) return;
+      if(!active) return;
+      if(name==='server:import-progress') {
+        if(payload?.server_id===newId.trim()) setProgress(payload);
+        return;
+      }
+      if(payload?.server_id!==serverId) return;
       if(name==='server:state-changed') {
         const next=payload.to ?? payload.state;
         if(isDedicatedProcessState(next)) setStatus(next);
       } else if(name==='server:log') {
         setLogs(old=>[...old,{stream:payload.stream,line:payload.line}].slice(-500));
-      } else if(name==='server:import-progress') {
-        setProgress(payload);
       } else if(name==='server:startup-ready') {
         setStatus('Running'); setMessage('Server đã báo startup-ready.');
       } else if(name==='server:crashed') setStatus('Crashed');
@@ -85,7 +88,7 @@ export default function DedicatedServerPanel() {
       else if(name==='server:backup-completed') setMessage('Backup hoàn tất.');
     }).then(fn=>{unsubscribe=fn;}).catch(e=>setError(errorCode(e)));
     return ()=>{active=false;unsubscribe?.();};
-  },[serverId]);
+  },[serverId,newId]);
 
   const run=async(action:()=>Promise<unknown>)=>{
     setBusy(true);setError('');setMessage('');
