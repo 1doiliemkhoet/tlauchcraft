@@ -448,7 +448,7 @@ mod tests {
         ).unwrap();
         for marker in 0..8u8 {
             let mut png = vec![marker; MAX_PNG];
-            png[..8].copy_from_slice(b"\\x89PNG\\r\\n\\x1a\\n");
+            png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
             png[8..12].copy_from_slice(&13u32.to_be_bytes());
             png[12..16].copy_from_slice(b"IHDR");
             png[16..20].copy_from_slice(&64u32.to_be_bytes());
@@ -456,7 +456,7 @@ mod tests {
             assert!(session.register_host_skin(SkinModel::Classic, &png).is_ok());
         }
         let mut overflow = vec![9u8; MAX_PNG];
-        overflow[..8].copy_from_slice(b"\\x89PNG\\r\\n\\x1a\\n");
+        overflow[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
         overflow[8..12].copy_from_slice(&13u32.to_be_bytes());
         overflow[12..16].copy_from_slice(b"IHDR");
         overflow[16..20].copy_from_slice(&64u32.to_be_bytes());
