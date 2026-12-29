@@ -36,6 +36,13 @@ pub struct ServerStatus {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct RestoreResult {
+    pub files_count: u64,
+    pub total_bytes: u64,
+    pub preserved_world: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct ServerImportResult {
     pub manifest: DedicatedServerManifest,
     pub server_pack_path: String,
@@ -100,6 +107,13 @@ fn collect_events(app: AppHandle, state: ServerOpsState, server_id: String, mana
                     ServerEvent::Output { stream, line } => {
                         let stream = format!("{stream:?}");
                         push_log(&state, &server_id, ServerLog { stream: stream.clone(), line: line.clone() });
+                        if let Some((_, tail)) = line.rsplit_once(": ") {
+                            if let Some(username) = tail.strip_suffix(" joined the game") {
+                                let _ = app.emit("server:player-joined", serde_json::json!({"server_id":server_id,"username":username}));
+                            } else if let Some(username) = tail.strip_suffix(" left the game") {
+                                let _ = app.emit("server:player-left", serde_json::json!({"server_id":server_id,"username":username}));
+                            }
+                        }
                         let _ = app.emit("server:log", ServerLogEvent { server_id: server_id.clone(), stream, line });
                     }
                     ServerEvent::Ready => { let _ = app.emit("server:startup-ready", server_id.clone()); }
@@ -236,7 +250,7 @@ pub fn server_list_backups(app: AppHandle, server_id: String) -> Result<Vec<Back
     list_backups(&paths(&app, &server_id)?).map_err(map_core_error)
 }
 #[tauri::command]
-pub fn server_restore_backup(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String, backup_id: String) -> Result<RestoreReport, String> {
+pub fn server_restore_backup(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String, backup_id: String) -> Result<RestoreResult, String> {
     let p = paths(&app, &server_id)?;
     if backup_id.is_empty() || backup_id.len() > 128 || !backup_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return Err("INVALID_BACKUP_ID: invalid backup identifier".into());
@@ -247,7 +261,7 @@ pub fn server_restore_backup(app: AppHandle, state: State<'_, ServerOpsState>, s
     let manager = manager_for(&state, &server_id)?;
     let m = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?;
     let report = restore_world(&p.backups.join(&backup_id), &p.world, &m).map_err(map_core_error)?;
-    Ok(report)
+    Ok(RestoreResult { files_count: report.files_count, total_bytes: report.total_bytes, preserved_world: report.preserved_world.map(|p| p.to_string_lossy().into_owned()) })
 }
 
 impl ServerOpsState {
