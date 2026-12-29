@@ -447,6 +447,26 @@ fn resolve_one(
     }
 }
 
+/// Instrumented resolver entry point. The original API remains available
+/// for callers that do not need telemetry.
+pub fn resolve_curseforge_files_with_metrics(
+    metadata: &super::PackMetadata,
+    api: &impl CurseForgeApi,
+    api_key: &str,
+    metrics: &mut crate::metrics::ImportMetrics,
+) -> Result<CurseForgeResolveReport, ResolveError> {
+    let started = std::time::Instant::now();
+    let result = resolve_curseforge_files(metadata, api, api_key);
+    let files = result.as_ref().map_or(0, |report| report.files.len()) as u64;
+    metrics.record_phase(
+        crate::metrics::ImportPhase::Resolve,
+        started.elapsed(),
+        0,
+        files,
+    );
+    result
+}
+
 /// Resolve every declared CurseForge manifest file. Never mark READY from a
 /// successful API response: installation, loader and JVM must still be verified.
 pub fn resolve_curseforge_files(
