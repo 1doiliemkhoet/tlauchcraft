@@ -143,6 +143,30 @@ pub fn run_approved_processors(
     report
 }
 
+/// Origin of an opaque verified processor result. Cache restoration is not
+/// represented as a fresh Java execution in audit/receipt consumers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProcessorExecutionProvenance {
+    FreshProcessorExecution,
+    VerifiedCacheRestore,
+}
+
+/// The complete six-part identity of a Forge 1.20.1 processor-output cache.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeProcessorCacheKey {
+    pub mc_version: String,
+    pub forge_version: String,
+    pub installer_sha1: String,
+    pub processor_graph_digest: String,
+    pub java_major: u32,
+    /// Currently only "windows-x86_64" is approved.
+    pub platform: String,
+}
+
+/// SHA-1 of the canonical, key-sorted official Forge 1.20.1-47.4.10 client processor graph.
+pub const FORGE_1201_47410_CLIENT_PROCESSOR_GRAPH_SHA1: &str =
+    "999855b7e3093ca5dbf841d2ff77e1db3af1cf32";
+
 /// Opaque in-process evidence from the approved processor runner only.
 /// A deserialized ProcessorRunReport (including successful-looking JSON) is
 /// NEVER enough to authorize publication of a playable game instance.
@@ -150,6 +174,7 @@ pub fn run_approved_processors(
 pub struct VerifiedProcessorExecution {
     request: ProcessorRunRequest,
     report: ProcessorRunReport,
+    provenance: ProcessorExecutionProvenance,
 }
 
 impl VerifiedProcessorExecution {
@@ -172,6 +197,7 @@ impl VerifiedProcessorExecution {
         Ok(Self {
             request: request.clone(),
             report,
+            provenance: ProcessorExecutionProvenance::FreshProcessorExecution,
         })
     }
 
@@ -259,7 +285,115 @@ impl VerifiedProcessorExecution {
             return Err(LoaderError::NeedsInstallerExecution);
         }
         report.outcome = ProcessorOutcome::Verified;
-        Ok(Self { request, report })
+        Ok(Self {
+            request,
+            report,
+            provenance: ProcessorExecutionProvenance::FreshProcessorExecution,
+        })
+    }
+
+    /// Reconstitute opaque verified evidence from an immutable Forge 1.20.1-47.4.10
+    /// cache. 47.4.0 is deliberately unsupported until its cache graph and all
+    /// output JAR SHA-1 pins are independently audited. No Java process is launched.
+    pub fn restore_verified_processor_execution_from_cache(
+        request: &ProcessorRunRequest,
+        cache_root: &Path,
+        key: &ForgeProcessorCacheKey,
+    ) -> Result<Self, LoaderError> {
+        if key.mc_version == "1.20.1" && key.forge_version == "47.4.0" {
+            return Err(LoaderError::UnsupportedReleaseForCacheRestore {
+                minecraft: key.mc_version.clone(),
+                forge: key.forge_version.clone(),
+            });
+        }
+        if key.mc_version != "1.20.1" || key.forge_version != "47.4.10" {
+            return Err(LoaderError::UnsupportedReleaseForCacheRestore {
+                minecraft: key.mc_version.clone(),
+                forge: key.forge_version.clone(),
+            });
+        }
+        let release =
+            crate::forge_family::reviewed_forge_release(&key.mc_version, &key.forge_version)?;
+        if key.java_major != release.java_major()
+            || key.platform != "windows-x86_64"
+            || !cfg!(all(windows, target_arch = "x86_64"))
+            || !key
+                .installer_sha1
+                .eq_ignore_ascii_case(release.installer_sha1)
+            || key.processor_graph_digest != FORGE_1201_47410_CLIENT_PROCESSOR_GRAPH_SHA1
+        {
+            return Err(LoaderError::InvalidMetadata(
+                "Forge cache key does not match the exact reviewed release/runtime tuple".into(),
+            ));
+        }
+        let expected_graph = [
+            (
+                "net.minecraftforge:installertools:1.4.1",
+                "net.minecraftforge.installertools.ConsoleTool",
+                "MCP_DATA",
+            ),
+            (
+                "net.minecraftforge:installertools:1.4.1",
+                "net.minecraftforge.installertools.ConsoleTool",
+                "DOWNLOAD_MOJMAPS",
+            ),
+            (
+                "net.minecraftforge:installertools:1.4.1",
+                "net.minecraftforge.installertools.ConsoleTool",
+                "MERGE_MAPPING",
+            ),
+            (
+                "net.minecraftforge:jarsplitter:1.1.4",
+                "net.minecraftforge.jarsplitter.ConsoleTool",
+                "--slim",
+            ),
+            (
+                "net.minecraftforge:ForgeAutoRenamingTool:0.1.22:all",
+                "net.minecraftforge.fart.Main",
+                "--output",
+            ),
+            (
+                "net.minecraftforge:binarypatcher:1.1.1",
+                "net.minecraftforge.binarypatcher.ConsoleTool",
+                "--clean",
+            ),
+        ];
+        if request.minecraft_version != key.mc_version
+            || request.processors.len() != expected_graph.len()
+            || !request.processors.iter().zip(expected_graph).all(
+                |(processor, (coordinate, main_class, marker))| {
+                    processor.executable.coordinate == coordinate
+                        && processor.main_class == main_class
+                        && processor.arguments.iter().any(|arg| arg == marker)
+                },
+            )
+        {
+            return Err(LoaderError::InvalidMetadata(
+                "processor request does not match the pinned Forge 1.20.1 client graph".into(),
+            ));
+        }
+        let expected_jars = [
+            (
+                "generated/client-slim.jar",
+                crate::forge_family::FORGE_1201_47410_SLIM_SHA1,
+            ),
+            (
+                "generated/client-extra.jar",
+                crate::forge_family::FORGE_1201_47410_EXTRA_SHA1,
+            ),
+            ("generated/forge-client.jar", release.patched_sha1),
+        ];
+        restore_verified_processor_execution_from_cache_with_pins(
+            request,
+            cache_root,
+            expected_jars.as_slice(),
+        )
+    }
+
+    /// Returns whether this proof came from running processors or from
+    /// re-validating an immutable, release-pinned output cache.
+    pub fn provenance(&self) -> ProcessorExecutionProvenance {
+        self.provenance
     }
 
     pub fn request(&self) -> &ProcessorRunRequest {
@@ -269,6 +403,132 @@ impl VerifiedProcessorExecution {
     pub fn report(&self) -> &ProcessorRunReport {
         &self.report
     }
+}
+
+fn safe_cache_relative(path: &str) -> Result<(), LoaderError> {
+    if path.is_empty()
+        || path.len() > 4096
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|part| {
+            part.is_empty()
+                || part == "."
+                || part == ".."
+                || part.contains(':')
+                || part.ends_with('.')
+                || part.ends_with(' ')
+        })
+    {
+        return Err(LoaderError::InvalidInput);
+    }
+    Ok(())
+}
+
+fn restore_verified_processor_execution_from_cache_with_pins(
+    request: &ProcessorRunRequest,
+    cache_root: &Path,
+    expected_jars: &[(&str, &str)],
+) -> Result<VerifiedProcessorExecution, LoaderError> {
+    if !cache_root.is_absolute()
+        || !cache_root.is_dir()
+        || request.timeout_seconds == 0
+        || request.timeout_seconds > 900
+    {
+        return Err(LoaderError::InvalidInput);
+    }
+    // Reuse the exact PR #67 protected-root and Windows reparse-point guards.
+    reject_protected_storage_path(cache_root)?;
+    reject_symlink_ancestors(cache_root)?;
+    let metadata = fs::symlink_metadata(cache_root)
+        .map_err(|e| LoaderError::InvalidMetadata(format!("cache root inspection: {e}")))?;
+    if !metadata.is_dir()
+        || metadata.file_type().is_symlink()
+        || is_windows_reparse_point(&metadata)
+    {
+        return Err(LoaderError::InvalidMetadata(
+            "Forge cache root is not a regular directory".into(),
+        ));
+    }
+
+    let mut declared = std::collections::BTreeMap::new();
+    for processor in &request.processors {
+        for output in &processor.outputs {
+            safe_cache_relative(&output.relative_path)?;
+            if declared
+                .insert(output.relative_path.as_str(), output.sha1.as_str())
+                .is_some()
+            {
+                return Err(LoaderError::InvalidMetadata(
+                    "duplicate Forge cache output path".into(),
+                ));
+            }
+        }
+    }
+    if expected_jars.iter().any(|(path, sha1)| {
+        declared
+            .get(path)
+            .is_none_or(|actual| !actual.eq_ignore_ascii_case(sha1))
+    }) || declared.iter().any(|(path, _)| {
+        path.to_ascii_lowercase().ends_with(".jar")
+            && !expected_jars.iter().any(|(pinned, _)| pinned == path)
+    }) {
+        return Err(LoaderError::InvalidMetadata(
+            "Forge cache output manifest differs from the release-pinned JAR set".into(),
+        ));
+    }
+
+    let mut restored_request = request.clone();
+    restored_request.stage_root = cache_root.to_path_buf();
+    // Intermediate JARs (for example MC_SRG) have no publisher-pinned SHA-1.
+    // They are not restored: only release-pinned final JARs and other declared
+    // outputs are eligible for cache reuse.
+    for processor in &mut restored_request.processors {
+        processor.intermediate_outputs.clear();
+    }
+    let mut verified_outputs = Vec::with_capacity(declared.len());
+    for processor in &restored_request.processors {
+        for output in &processor.outputs {
+            let relative = &output.relative_path;
+            let path = cache_root.join(relative);
+            reject_protected_storage_path(&path)?;
+            reject_symlink_ancestors(&path)?;
+            let metadata = fs::symlink_metadata(&path).map_err(|e| {
+                LoaderError::InvalidMetadata(format!("cached output missing {relative}: {e}"))
+            })?;
+            if !metadata.is_file()
+                || metadata.file_type().is_symlink()
+                || is_windows_reparse_point(&metadata)
+            {
+                return Err(LoaderError::InvalidMetadata(format!(
+                    "cached output is not a regular non-reparse file: {relative}"
+                )));
+            }
+            verify_sha1(&path, &output.sha1).map_err(|_| {
+                LoaderError::InvalidMetadata(format!("cached output SHA-1 mismatch: {relative}"))
+            })?;
+            verified_outputs.push(path);
+        }
+    }
+
+    let intermediate_evidence = Vec::new();
+
+    // "completed" means the six graph steps are satisfied by the verified
+    // cache, not that Java ran. Provenance above keeps this distinction auditable.
+    let report = ProcessorRunReport {
+        outcome: ProcessorOutcome::Verified,
+        completed: restored_request.processors.len(),
+        exit_codes: vec![Some(0); restored_request.processors.len()],
+        log_paths: Vec::new(),
+        verified_outputs,
+        intermediate_evidence,
+        error: None,
+    };
+    Ok(VerifiedProcessorExecution {
+        request: restored_request,
+        report,
+        provenance: ProcessorExecutionProvenance::VerifiedCacheRestore,
+    })
 }
 
 fn validate_execution_permit(
@@ -1122,6 +1382,303 @@ mod tests {
             ProcessorOutcome::Failed
         );
         assert!(!stage.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(windows)]
+    fn cache_test_key(forge_version: &str) -> ForgeProcessorCacheKey {
+        let release = crate::forge_family::reviewed_forge_release("1.20.1", forge_version).unwrap();
+        ForgeProcessorCacheKey {
+            mc_version: "1.20.1".into(),
+            forge_version: forge_version.into(),
+            installer_sha1: release.installer_sha1.into(),
+            processor_graph_digest: FORGE_1201_47410_CLIENT_PROCESSOR_GRAPH_SHA1.into(),
+            java_major: 17,
+            platform: "windows-x86_64".into(),
+        }
+    }
+
+    #[cfg(windows)]
+    fn cache_test_request(root: &Path, pins: &[(&str, &str)]) -> ProcessorRunRequest {
+        let coordinates = [
+            "net.minecraftforge:installertools:1.4.1",
+            "net.minecraftforge:installertools:1.4.1",
+            "net.minecraftforge:installertools:1.4.1",
+            "net.minecraftforge:jarsplitter:1.1.4",
+            "net.minecraftforge:ForgeAutoRenamingTool:0.1.22:all",
+            "net.minecraftforge:binarypatcher:1.1.1",
+        ];
+        let processors = coordinates
+            .iter()
+            .enumerate()
+            .map(|(index, coordinate)| ApprovedProcessor {
+                executable: VerifiedProcessorJar {
+                    coordinate: (*coordinate).into(),
+                    path: root.join(format!("processor-{index}.jar")),
+                    sha1: "0000000000000000000000000000000000000000".into(),
+                    source: "https://maven.minecraftforge.net/".into(),
+                },
+                classpath: vec![],
+                main_class: "fixture.Main".into(),
+                arguments: vec![],
+                outputs: pins
+                    .iter()
+                    .filter(|(path, _)| {
+                        (*path == "generated/client-extra.jar"
+                            || *path == "generated/client-slim.jar")
+                            && index == 3
+                            || (*path == "generated/forge-client.jar" && index == 5)
+                    })
+                    .map(|(path, sha1)| ExpectedOutput {
+                        relative_path: (*path).into(),
+                        sha1: (*sha1).into(),
+                    })
+                    .collect(),
+                intermediate_outputs: vec![],
+            })
+            .collect();
+        ProcessorRunRequest {
+            minecraft_version: "1.20.1".into(),
+            java: root.join("java.exe"),
+            stage_root: root.join("unused-stage"),
+            processors,
+            timeout_seconds: 120,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn valid_verified_cache_restores_execution_and_runtime_receipt_without_java() {
+        use sha1::{Digest, Sha1};
+        let root = scratch();
+        fs::create_dir_all(root.join("generated")).unwrap();
+        let contents = [
+            ("generated/client-slim.jar", b"slim fixture".as_slice()),
+            ("generated/client-extra.jar", b"extra fixture".as_slice()),
+            ("generated/forge-client.jar", b"patched fixture".as_slice()),
+        ];
+        let pins: Vec<(&str, String)> = contents
+            .iter()
+            .map(|(path, bytes)| ((*path), format!("{:x}", Sha1::digest(bytes))))
+            .collect();
+        for (path, bytes) in contents {
+            fs::write(root.join(path), bytes).unwrap();
+        }
+        let pin_refs: Vec<(&str, &str)> = pins.iter().map(|(p, h)| (*p, h.as_str())).collect();
+        let request = cache_test_request(&root, &pin_refs);
+        let restored =
+            restore_verified_processor_execution_from_cache_with_pins(&request, &root, &pin_refs)
+                .unwrap();
+        assert_eq!(
+            restored.provenance(),
+            ProcessorExecutionProvenance::VerifiedCacheRestore
+        );
+        let receipt = crate::loader_runtime::verification_from_execution(
+            crate::LoaderKind::Forge,
+            "1.20.1",
+            "47.4.10",
+            restored.request(),
+            restored.report(),
+        );
+        assert_eq!(
+            receipt.state,
+            crate::loader_runtime::RuntimeState::ProcessorsVerified
+        );
+        assert!(!receipt.instance_ready);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn forge_4740_cache_restore_returns_unsupported_release_error() {
+        let root = scratch();
+        fs::create_dir(&root).unwrap();
+        let request = cache_test_request(&root, &[]);
+        let key = cache_test_key("47.4.0");
+        let error = VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
+            &request, &root, &key,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            LoaderError::UnsupportedReleaseForCacheRestore {
+                ref minecraft,
+                ref forge
+            } if minecraft == "1.20.1" && forge == "47.4.0"
+        ));
+        assert!(error
+            .to_string()
+            .contains("UnsupportedReleaseForCacheRestore"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn corrupt_cache_output_byte_fails_closed_with_output_name() {
+        use sha1::{Digest, Sha1};
+        let root = scratch();
+        fs::create_dir_all(root.join("generated")).unwrap();
+        let contents = [
+            ("generated/client-slim.jar", b"slim fixture".as_slice()),
+            ("generated/client-extra.jar", b"extra fixture".as_slice()),
+            ("generated/forge-client.jar", b"patched fixture".as_slice()),
+        ];
+        let pins: Vec<(&str, String)> = contents
+            .iter()
+            .map(|(path, bytes)| ((*path), format!("{:x}", Sha1::digest(bytes))))
+            .collect();
+        for (path, bytes) in contents {
+            fs::write(root.join(path), bytes).unwrap();
+        }
+        fs::write(root.join("generated/client-extra.jar"), b"extra fixture!").unwrap();
+        let pin_refs: Vec<(&str, &str)> = pins.iter().map(|(p, h)| (*p, h.as_str())).collect();
+        let request = cache_test_request(&root, &pin_refs);
+        let error =
+            restore_verified_processor_execution_from_cache_with_pins(&request, &root, &pin_refs)
+                .err()
+                .unwrap();
+        assert!(error.to_string().contains("client-extra.jar"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wrong_release_key_installer_graph_digest_or_java_major_fails_closed() {
+        let root = scratch();
+        fs::create_dir(&root).unwrap();
+        let pins = [
+            (
+                "generated/client-slim.jar",
+                "0000000000000000000000000000000000000000",
+            ),
+            (
+                "generated/client-extra.jar",
+                "0000000000000000000000000000000000000000",
+            ),
+            (
+                "generated/forge-client.jar",
+                "0000000000000000000000000000000000000000",
+            ),
+        ];
+        let request = cache_test_request(&root, &pins);
+        let mut key = cache_test_key("47.4.10");
+        key.installer_sha1 = "0000000000000000000000000000000000000000".into();
+        assert!(
+            VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
+                &request, &root, &key
+            )
+            .is_err()
+        );
+        key = cache_test_key("47.4.10");
+        key.forge_version = "47.4.9".into();
+        assert!(
+            VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
+                &request, &root, &key
+            )
+            .is_err()
+        );
+        key = cache_test_key("47.4.10");
+        key.processor_graph_digest = "0000000000000000000000000000000000000000".into();
+        assert!(
+            VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
+                &request, &root, &key
+            )
+            .is_err()
+        );
+        key = cache_test_key("47.4.10");
+        key.java_major = 21;
+        assert!(
+            VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
+                &request, &root, &key
+            )
+            .is_err()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cache_root_output_junction_and_protected_world_paths_fail_closed() {
+        let root = scratch();
+        let target = root.join("real-cache");
+        let junction = root.join("cache-junction");
+        fs::create_dir_all(target.join("generated")).unwrap();
+        let status = std::process::Command::new("cmd.exe")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                junction.to_str().unwrap(),
+                target.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let pins = [
+            (
+                "generated/client-slim.jar",
+                "0000000000000000000000000000000000000000",
+            ),
+            (
+                "generated/client-extra.jar",
+                "0000000000000000000000000000000000000000",
+            ),
+            (
+                "generated/forge-client.jar",
+                "0000000000000000000000000000000000000000",
+            ),
+        ];
+        let request = cache_test_request(&target, &pins);
+        let key = cache_test_key("47.4.10");
+        assert!(
+            VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
+                &request, &junction, &key
+            )
+            .is_err()
+        );
+
+        let output_target = root.join("output-target");
+        let output_cache = root.join("output-cache");
+        fs::create_dir_all(&output_target).unwrap();
+        fs::create_dir(&output_cache).unwrap();
+        let output_link = output_cache.join("generated");
+        let status = std::process::Command::new("cmd.exe")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                output_link.to_str().unwrap(),
+                output_target.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let output_request = cache_test_request(&output_cache, &pins);
+        assert!(restore_verified_processor_execution_from_cache_with_pins(
+            &output_request,
+            &output_cache,
+            &pins
+        )
+        .is_err());
+
+        let protected_worlds = root.join("worlds").join("forge-cache");
+        let protected_profiles = root.join("profiles").join("forge-cache");
+        fs::create_dir_all(&protected_worlds).unwrap();
+        fs::create_dir_all(&protected_profiles).unwrap();
+        assert!(restore_verified_processor_execution_from_cache_with_pins(
+            &request,
+            &protected_worlds,
+            &pins
+        )
+        .is_err());
+        assert!(restore_verified_processor_execution_from_cache_with_pins(
+            &request,
+            &protected_profiles,
+            &pins
+        )
+        .is_err());
+
+        fs::remove_dir(&output_link).unwrap();
+        fs::remove_dir(&junction).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 }
