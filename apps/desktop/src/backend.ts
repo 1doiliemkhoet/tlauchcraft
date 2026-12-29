@@ -171,6 +171,7 @@ export const dedicatedServer = {
   details: (serverId:string) => invoke<DedicatedServerDetails>('server_get_details',{serverId}),
   status: (serverId:string) => invoke<DedicatedServerStatus>('server_get_status',{serverId}),
   start: (serverId:string) => invoke<void>('server_start',{serverId}),
+  resetCrash: (serverId:string) => invoke<void>('server_reset_crash',{serverId}),
   stop: (serverId:string) => invoke<void>('server_stop',{serverId}),
   command: (serverId:string, command:string) => invoke<void>('server_send_command',{serverId,command}),
   logs: (serverId:string) => invoke<DedicatedServerLog[]>('server_get_logs',{serverId}),
