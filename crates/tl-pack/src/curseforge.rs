@@ -2,7 +2,7 @@
 //! A file without a permitted URL or verifiable metadata is NEVER silently skipped.
 //! This module only resolves download plans; it cannot mark a game instance READY.
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, env, io::Read};
+use std::{collections::HashSet, env, io::Read, sync::OnceLock, time::Duration};
 use thiserror::Error;
 
 const API_BASE: &str = "https://api.curseforge.com/v1";
@@ -196,11 +196,17 @@ impl CurseForgeApi for OfficialApiClient {
         {
             return Err(ResolveError::InvalidResponse("invalid API path".into()));
         }
-        let client = reqwest::blocking::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(25))
-            .build()
-            .map_err(|_| ResolveError::NetworkFailure)?;
+        static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+        if CLIENT.get().is_none() {
+            let client = reqwest::blocking::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(25))
+                .pool_max_idle_per_host(4)
+                .build()
+                .map_err(|_| ResolveError::NetworkFailure)?;
+            let _ = CLIENT.set(client);
+        }
+        let client = CLIENT.get().ok_or(ResolveError::NetworkFailure)?;
         let response = client
             .get(format!("{API_BASE}{path}"))
             .header("x-api-key", api_key)
@@ -439,6 +445,26 @@ fn resolve_one(
         reason: reason.into(),
         dependencies,
     }
+}
+
+/// Instrumented resolver entry point. The original API remains available
+/// for callers that do not need telemetry.
+pub fn resolve_curseforge_files_with_metrics(
+    metadata: &super::PackMetadata,
+    api: &impl CurseForgeApi,
+    api_key: &str,
+    metrics: &mut crate::metrics::ImportMetrics,
+) -> Result<CurseForgeResolveReport, ResolveError> {
+    let started = std::time::Instant::now();
+    let result = resolve_curseforge_files(metadata, api, api_key);
+    let files = result.as_ref().map_or(0, |report| report.files.len()) as u64;
+    metrics.record_phase(
+        crate::metrics::ImportPhase::Resolve,
+        started.elapsed(),
+        0,
+        files,
+    );
+    result
 }
 
 /// Resolve every declared CurseForge manifest file. Never mark READY from a
