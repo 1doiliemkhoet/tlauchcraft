@@ -127,8 +127,12 @@ fn populate_processor_cache(
     let result = (|| {
         let mut bytes = 0_u64;
         let mut files = 0_u64;
+        let mut seen_outputs = BTreeSet::new();
         for processor in &request.processors {
             for output in &processor.outputs {
+                if !seen_outputs.insert(output.relative_path.as_str()) {
+                    return Err("duplicate Forge processor cache output path".into());
+                }
                 if cancelled.load(Ordering::SeqCst) {
                     return Err("processor cache population cancelled".into());
                 }
