@@ -164,7 +164,8 @@ pub struct ForgeProcessorCacheKey {
 }
 
 /// SHA-1 of the canonical, key-sorted official Forge 1.20.1-47.4.10 client processor graph.
-pub const FORGE_1201_47410_CLIENT_PROCESSOR_GRAPH_SHA1: &str = "999855b7e3093ca5dbf841d2ff77e1db3af1cf32";
+pub const FORGE_1201_47410_CLIENT_PROCESSOR_GRAPH_SHA1: &str =
+    "999855b7e3093ca5dbf841d2ff77e1db3af1cf32";
 
 /// Opaque in-process evidence from the approved processor runner only.
 /// A deserialized ProcessorRunReport (including successful-looking JSON) is
@@ -1493,11 +1494,10 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let request = cache_test_request(&root, &[]);
         let key = cache_test_key("47.4.0");
-        let error =
-            VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
-                &request, &root, &key
-            )
-            .unwrap_err();
+        let error = VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
+            &request, &root, &key,
+        )
+        .unwrap_err();
         assert!(matches!(
             error,
             LoaderError::UnsupportedReleaseForCacheRestore {
@@ -1505,7 +1505,9 @@ mod tests {
                 ref forge
             } if minecraft == "1.20.1" && forge == "47.4.0"
         ));
-        assert!(error.to_string().contains("UnsupportedReleaseForCacheRestore"));
+        assert!(error
+            .to_string()
+            .contains("UnsupportedReleaseForCacheRestore"));
         fs::remove_dir_all(root).unwrap();
     }
 
