@@ -309,16 +309,7 @@ impl VerifiedProcessorExecution {
                 match Self::restore_verified_processor_execution_from_cache(&request, cache_root, cache_key) {
                     Ok(restored) => return Ok((restored, ProcessorCacheDisposition::Hit)),
                     Err(error) => {
-                        cache_disposition = if matches!(
-                            &error,
-                            LoaderError::UnsupportedReleaseForCacheRestore { .. }
-                        ) {
-                            ProcessorCacheDisposition::Unsupported
-                        } else if fs::symlink_metadata(cache_root).is_ok() {
-                            ProcessorCacheDisposition::Invalidated
-                        } else {
-                            ProcessorCacheDisposition::Miss
-                        };
+                        cache_disposition = processor_cache_disposition_for_error(&error, cache_root);
                         // Cache failure is deliberately non-fatal; fresh execution
                         // still goes through all existing permit, hash and Job checks.
                         let _ = error;
@@ -480,6 +471,19 @@ impl VerifiedProcessorExecution {
 
     pub fn report(&self) -> &ProcessorRunReport {
         &self.report
+    }
+}
+
+fn processor_cache_disposition_for_error(
+    error: &LoaderError,
+    cache_root: &Path,
+) -> ProcessorCacheDisposition {
+    if matches!(error, LoaderError::UnsupportedReleaseForCacheRestore { .. }) {
+        ProcessorCacheDisposition::Unsupported
+    } else if fs::symlink_metadata(cache_root).is_ok() {
+        ProcessorCacheDisposition::Invalidated
+    } else {
+        ProcessorCacheDisposition::Miss
     }
 }
 
@@ -1462,6 +1466,26 @@ mod tests {
         assert!(!stage.exists());
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn unsupported_release_cache_error_selects_fresh_fallback_without_aborting() {
+        let root = scratch();
+        let unsupported = LoaderError::UnsupportedReleaseForCacheRestore {
+            minecraft: "1.20.1".into(),
+            forge: "47.4.0".into(),
+        };
+        assert_eq!(
+            processor_cache_disposition_for_error(&unsupported, &root),
+            ProcessorCacheDisposition::Unsupported
+        );
+        fs::create_dir(&root).unwrap();
+        let corrupt = LoaderError::InvalidMetadata("cache output SHA-1 mismatch".into());
+        assert_eq!(
+            processor_cache_disposition_for_error(&corrupt, &root),
+            ProcessorCacheDisposition::Invalidated
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(windows)]
     fn cache_test_key(forge_version: &str) -> ForgeProcessorCacheKey {
         let release = crate::forge_family::reviewed_forge_release("1.20.1", forge_version).unwrap();
