@@ -5,10 +5,10 @@
 //! cargo run --locked -p tl-pack --example forge_cold_warm_benchmark --
 //!   <fresh-absolute-root> <absolute-java.exe> --approve-official-processors
 //!
-//! The cold pass downloads verified Mojang/Forge artifacts into an empty cache;
-//! the warm pass reuses that same cache. Processor output caching is deliberately
-//! NOT implemented in this PR, so processor execution still occurs in both
-//! passes. This is a Forge-subphase benchmark, not full modpack-import E2E.
+//! The cold pass executes the pinned processor graph and populates output cache;
+//! the warm pass should report VerifiedCacheRestore and skip Java processors.
+//! Run on Windows x64; no speedup threshold is claimed without a real-machine run.
+//! This is a Forge-subphase benchmark, not full modpack-import E2E.
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::{env, fs, path::PathBuf, sync::atomic::AtomicBool};
@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _cold = prepare_official_windows_1165_with_metrics(
         &"a".repeat(64),
         "1.20.1",
-        "47.4.0",
+        "47.4.10",
         "benchmark-cold",
         &root,
         &java,
@@ -52,7 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _warm = prepare_official_windows_1165_with_metrics(
         &"a".repeat(64),
         "1.20.1",
-        "47.4.0",
+        "47.4.10",
         "benchmark-warm",
         &root,
         &java,
@@ -68,11 +68,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "schema": "tl-pack-forge-cold-warm-benchmark/v1",
             "machine": env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown".into()),
             "minecraft": "1.20.1",
-            "forge": "47.4.0",
+            "forge": "47.4.10",
             "java": java,
             "cold": { "wall_ms": cold_wall_ms, "metrics": cold },
             "warm": { "wall_ms": warm_wall_ms, "metrics": warm },
-            "processor_output_cache": "deferred_to_issue_60_part_2",
+            "processor_output_cache": "enabled",
+            "cold_processor_provenance": cold.phases.get(&tl_pack::metrics::ImportPhase::ForgeProcessor).and_then(|p| p.processor_provenance),
+            "warm_processor_provenance": warm.phases.get(&tl_pack::metrics::ImportPhase::ForgeProcessor).and_then(|p| p.processor_provenance),
+            "cold_processor_phase_ms": cold.phases.get(&tl_pack::metrics::ImportPhase::ForgeProcessor).map(|p| p.elapsed_ms),
+            "warm_processor_phase_ms": warm.phases.get(&tl_pack::metrics::ImportPhase::ForgeProcessor).map(|p| p.elapsed_ms),
+            "speedup_threshold_30_percent": "not_evaluated_without_real_machine_run",
             "scope": "Forge preparation subphase only; not full import E2E"
         }))?
     );
