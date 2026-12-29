@@ -5,10 +5,20 @@ use super::{
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    io::{BufRead, BufReader, Read},
+    process::{Command, Stdio},
+    thread,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ImportProgress {
+    pub stage: String,
+    pub entries_processed: usize,
+    pub total_entries: usize,
+    pub bytes_extracted: u64,
+}
 
 const MAX_ENTRIES: usize = 20_000;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -96,6 +106,7 @@ try {
             $written += $read
             if ($written -gt $entry.Length -or $written -gt $maxEntry) { throw ('INVALID_SERVER_PACK: expanded entry exceeded declared size ' + $raw) }
             $output.Write($buffer, 0, $read)
+            $extractedBytes += $read
           }
           if ($written -ne $entry.Length) { throw ('INVALID_SERVER_PACK: entry length mismatch ' + $raw) }
           $output.Flush($true)
@@ -106,6 +117,8 @@ try {
         throw ('UNSAFE_ARCHIVE_ENTRY: extracted reparse point ' + $raw)
       }
     }
+    $processed++
+    [Console]::Out.WriteLine("TL_IMPORT_PROGRESS`t$processed`t$($zip.Entries.Count)`t$extractedBytes")
   }
   if ($seen.Count -eq 0) { throw 'INVALID_SERVER_PACK: archive contains no entries' }
 } catch {
