@@ -34,6 +34,104 @@ pub struct BackupReport {
     pub manifest: BackupManifest,
 }
 
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BackupEntry {
+    pub backup_id: String,
+    pub created_at: u128,
+    pub files_count: u64,
+    pub total_bytes: u64,
+    /// One of: valid, missing_manifest, invalid_manifest, unsafe_reparse_point.
+    pub status: String,
+}
+
+/// Lists backup folders without following links. Invalid or missing manifests remain
+/// visible to the UI with an explicit status instead of disappearing from the listing.
+pub fn list_backups(paths: &DedicatedServerPaths) -> Result<Vec<BackupEntry>> {
+    reject_link_chain(&paths.root)?;
+    reject_link_chain(&paths.backups)?;
+    let root_meta = fs::symlink_metadata(&paths.backups)?;
+    if !root_meta.is_dir() || metadata_is_link_or_reparse(&root_meta) {
+        return Err(DedicatedServerError::InvalidConfiguration(
+            "backup root is missing or unsafe".into(),
+        ));
+    }
+    let base = fs::canonicalize(&paths.backups)?;
+    let mut entries = Vec::new();
+    for item in fs::read_dir(&base)? {
+        let item = item?;
+        let backup_id = item.file_name().to_string_lossy().into_owned();
+        let path = item.path();
+        let metadata = fs::symlink_metadata(&path)?;
+        let created_at = metadata.modified().ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        if metadata_is_link_or_reparse(&metadata) {
+            entries.push(BackupEntry {
+                backup_id, created_at, files_count: 0, total_bytes: 0,
+                status: "unsafe_reparse_point".into(),
+            });
+            continue;
+        }
+        if !metadata.is_dir() {
+            continue;
+        }
+        let canonical = match fs::canonicalize(&path) {
+            Ok(value) if value.starts_with(&base) => value,
+            _ => {
+                entries.push(BackupEntry {
+                    backup_id, created_at, files_count: 0, total_bytes: 0,
+                    status: "unsafe_reparse_point".into(),
+                });
+                continue;
+            }
+        };
+        let manifest_path = canonical.join("manifest.json");
+        let manifest_meta = match fs::symlink_metadata(&manifest_path) {
+            Ok(meta) if meta.is_file() && !metadata_is_link_or_reparse(&meta) => meta,
+            Ok(_) => {
+                entries.push(BackupEntry {
+                    backup_id, created_at, files_count: 0, total_bytes: 0,
+                    status: "invalid_manifest".into(),
+                });
+                continue;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                entries.push(BackupEntry {
+                    backup_id, created_at, files_count: 0, total_bytes: 0,
+                    status: "missing_manifest".into(),
+                });
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let _ = manifest_meta;
+        let manifest = fs::read(&manifest_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<BackupManifest>(&bytes).ok());
+        match manifest {
+            Some(manifest)
+                if manifest.schema_version == 1
+                    && manifest.files_count == manifest.files.len() as u64
+                    && manifest.files.iter().all(|file| safe_relative_path(&file.path))
+                    && manifest.files.iter().try_fold(0u64, |sum, file| sum.checked_add(file.bytes)) == Some(manifest.total_bytes) =>
+            {
+                entries.push(BackupEntry {
+                    backup_id, created_at, files_count: manifest.files_count,
+                    total_bytes: manifest.total_bytes, status: "valid".into(),
+                });
+            }
+            _ => entries.push(BackupEntry {
+                backup_id, created_at, files_count: 0, total_bytes: 0,
+                status: "invalid_manifest".into(),
+            }),
+        }
+    }
+    entries.sort_by(|left, right| right.created_at.cmp(&left.created_at).then_with(|| left.backup_id.cmp(&right.backup_id)));
+    Ok(entries)
+}
+
 pub(crate) fn unique_suffix() -> String {
     let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -410,4 +508,37 @@ mod tests {
         let error = backup_world(&paths, "snapshot", &manager).unwrap_err();
         assert_eq!(error.code(), "BACKUP_DESTINATION_EXISTS");
     }
+
+    #[test]
+    fn lists_valid_and_corrupt_backups_with_explicit_status() {
+        let (_tmp, paths) = paths();
+        let manager = DedicatedServerManager::new();
+        backup_world(&paths, "good", &manager).unwrap();
+        fs::create_dir(paths.backups.join("broken")).unwrap();
+        fs::write(paths.backups.join("broken/manifest.json"), b"{bad json").unwrap();
+        fs::create_dir(paths.backups.join("missing")).unwrap();
+        let listed = list_backups(&paths).unwrap();
+        assert_eq!(listed.len(), 3);
+        assert!(listed.iter().any(|entry| entry.backup_id == "good" && entry.status == "valid" && entry.files_count == 2));
+        assert!(listed.iter().any(|entry| entry.backup_id == "broken" && entry.status == "invalid_manifest"));
+        assert!(listed.iter().any(|entry| entry.backup_id == "missing" && entry.status == "missing_manifest"));
+    }
+
+    #[test]
+    fn list_backups_marks_reparse_points_without_following_them() {
+        let (_tmp, paths) = paths();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("manifest.json"), b"{}").unwrap();
+        let link = paths.backups.join("linked");
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(outside.path(), &link).is_ok();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(outside.path(), &link).is_ok();
+        #[cfg(not(any(windows, unix)))]
+        let linked = false;
+        if !linked { return; }
+        let listed = list_backups(&paths).unwrap();
+        assert!(listed.iter().any(|entry| entry.backup_id == "linked" && entry.status == "unsafe_reparse_point"));
+    }
+
 }
