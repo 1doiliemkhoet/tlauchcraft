@@ -1390,7 +1390,7 @@ mod tests {
             mc_version: "1.20.1".into(),
             forge_version: forge_version.into(),
             installer_sha1: release.installer_sha1.into(),
-            processor_graph_digest: FORGE_1201_CLIENT_PROCESSOR_GRAPH_SHA1.into(),
+            processor_graph_digest: FORGE_1201_47410_CLIENT_PROCESSOR_GRAPH_SHA1.into(),
             java_major: 17,
             platform: "windows-x86_64".into(),
         }
