@@ -29,7 +29,6 @@ use tl_loader::{
 };
 use zip::ZipArchive;
 
-
 const MAX_LIB: u64 = 256 * 1024 * 1024;
 
 struct ProcessorCacheLock {
@@ -52,9 +51,11 @@ fn acquire_processor_cache_lock(
         }
         match OpenOptions::new().write(true).create_new(true).open(path) {
             Ok(mut file) => {
-                let lock = ProcessorCacheLock { path: path.to_path_buf() };
-                let write_result = writeln!(file, "pid={}", std::process::id())
-                    .and_then(|_| file.sync_all());
+                let lock = ProcessorCacheLock {
+                    path: path.to_path_buf(),
+                };
+                let write_result =
+                    writeln!(file, "pid={}", std::process::id()).and_then(|_| file.sync_all());
                 drop(file);
                 if let Err(error) = write_result {
                     drop(lock);
@@ -87,7 +88,10 @@ fn reject_cache_reparse_ancestors(path: &Path) -> Result<(), String> {
     for ancestor in path.ancestors() {
         if let Ok(metadata) = fs::symlink_metadata(ancestor) {
             if metadata.file_type().is_symlink() || is_cache_reparse_point(&metadata) {
-                return Err(format!("Forge processor cache path contains a symlink/reparse point: {}", ancestor.display()));
+                return Err(format!(
+                    "Forge processor cache path contains a symlink/reparse point: {}",
+                    ancestor.display()
+                ));
             }
         }
     }
@@ -102,7 +106,9 @@ fn populate_processor_cache(
     operation_id: &str,
     cancelled: &AtomicBool,
 ) -> Result<(u64, u64), String> {
-    let parent = cache_root.parent().ok_or("invalid Forge processor cache parent")?;
+    let parent = cache_root
+        .parent()
+        .ok_or("invalid Forge processor cache parent")?;
     reject_cache_reparse_ancestors(parent)?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     reject_cache_reparse_ancestors(parent)?;
@@ -113,7 +119,10 @@ fn populate_processor_cache(
     }
     let stage = parent.join(format!(
         ".{}-stage-{}",
-        cache_root.file_name().and_then(|x| x.to_str()).ok_or("invalid cache key path")?,
+        cache_root
+            .file_name()
+            .and_then(|x| x.to_str())
+            .ok_or("invalid cache key path")?,
         operation_id
     ));
     if fs::symlink_metadata(&stage).is_ok() {
@@ -136,17 +145,20 @@ fn populate_processor_cache(
                 if cancelled.load(Ordering::SeqCst) {
                     return Err("processor cache population cancelled".into());
                 }
-                let relative = crate::safe_path(&output.relative_path).map_err(|e| e.to_string())?;
+                let relative =
+                    crate::safe_path(&output.relative_path).map_err(|e| e.to_string())?;
                 let source = request.stage_root.join(&relative);
                 reject_cache_reparse_ancestors(&source)?;
                 verify(&source, &output.sha1, None, MAX_LIB)?;
                 let destination = stage.join(&relative);
-                let destination_parent = destination.parent().ok_or("invalid cache output parent")?;
+                let destination_parent =
+                    destination.parent().ok_or("invalid cache output parent")?;
                 fs::create_dir_all(destination_parent).map_err(|e| e.to_string())?;
                 reject_cache_reparse_ancestors(destination_parent)?;
                 fs::copy(&source, &destination).map_err(|e| e.to_string())?;
                 verify(&destination, &output.sha1, None, MAX_LIB)?;
-                bytes = bytes.saturating_add(fs::metadata(&destination).map_err(|e| e.to_string())?.len());
+                bytes = bytes
+                    .saturating_add(fs::metadata(&destination).map_err(|e| e.to_string())?.len());
                 files = files.saturating_add(1);
             }
         }
@@ -155,7 +167,9 @@ fn populate_processor_cache(
         }
         if let Ok(metadata) = fs::symlink_metadata(cache_root) {
             if metadata.file_type().is_symlink() || is_cache_reparse_point(&metadata) {
-                return Err("refusing to replace symlink/reparse Forge processor cache root".into());
+                return Err(
+                    "refusing to replace symlink/reparse Forge processor cache root".into(),
+                );
             }
             if metadata.is_dir() {
                 fs::remove_dir_all(cache_root).map_err(|e| e.to_string())?;
@@ -173,7 +187,6 @@ fn populate_processor_cache(
     }
     result
 }
-
 
 /// Desktop-facing version gate. The Desktop crate intentionally consumes
 /// tl-pack rather than depending directly on tl-loader.
@@ -666,7 +679,9 @@ pub fn prepare_official_windows_1165_with_metrics(
         pack_archive_sha256: archive_sha256.to_owned(),
     };
     let processor_started = std::time::Instant::now();
-    let (executed, cache_disposition) = if release.minecraft == "1.20.1" && cfg!(target_arch = "x86_64") {
+    let (executed, cache_disposition) = if release.minecraft == "1.20.1"
+        && cfg!(target_arch = "x86_64")
+    {
         let cache_key = ForgeProcessorCacheKey {
             mc_version: release.minecraft.into(),
             forge_version: release.forge.into(),
@@ -677,7 +692,10 @@ pub fn prepare_official_windows_1165_with_metrics(
         };
         let key_bytes = serde_json::to_vec(&cache_key).map_err(|e| e.to_string())?;
         let key_digest = hex::encode(Sha256::digest(&key_bytes));
-        let cache_root = data_dir.join("cache").join("forge-processor").join(key_digest);
+        let cache_root = data_dir
+            .join("cache")
+            .join("forge-processor")
+            .join(key_digest);
         let (execution, disposition) = VerifiedProcessorExecution::run_official_windows_with_cache(
             &selection,
             &installer,
@@ -696,7 +714,8 @@ pub fn prepare_official_windows_1165_with_metrics(
         {
             // Cache population is opportunistic; a cache write failure must not
             // invalidate the freshly verified execution or abort import.
-            let _ = populate_processor_cache(execution.request(), &cache_root, operation_id, cancelled);
+            let _ =
+                populate_processor_cache(execution.request(), &cache_root, operation_id, cancelled);
         }
         (execution, Some(disposition))
     } else {
@@ -866,7 +885,9 @@ mod tests {
     #[test]
     fn processor_cache_population_is_verified_and_atomic() {
         use sha1::{Digest, Sha1};
-        use tl_loader::runtime::{ApprovedProcessor, ExpectedOutput, ProcessorRunRequest, VerifiedProcessorJar};
+        use tl_loader::runtime::{
+            ApprovedProcessor, ExpectedOutput, ProcessorRunRequest, VerifiedProcessorJar,
+        };
         let temp = tempfile::tempdir().unwrap();
         let stage = temp.path().join("fresh-stage");
         fs::create_dir(&stage).unwrap();
@@ -898,38 +919,52 @@ mod tests {
             timeout_seconds: 60,
         };
         let cache = temp.path().join("cache").join("key");
-        let (bytes, files) = populate_processor_cache(
-            &request,
-            &cache,
-            "cache-test-0001",
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        let (bytes, files) =
+            populate_processor_cache(&request, &cache, "cache-test-0001", &AtomicBool::new(false))
+                .unwrap();
         assert_eq!(bytes, payload.len() as u64);
         assert_eq!(files, 1);
-        assert_eq!(fs::read(cache.join("generated/forge-client.jar")).unwrap(), payload);
-        fs::write(cache.join("generated/forge-client.jar"), b"one-byte-corruption").unwrap();
-        let (rebuilt_bytes, rebuilt_files) = populate_processor_cache(
-            &request,
-            &cache,
-            "cache-test-0003",
-            &AtomicBool::new(false),
+        assert_eq!(
+            fs::read(cache.join("generated/forge-client.jar")).unwrap(),
+            payload
+        );
+        fs::write(
+            cache.join("generated/forge-client.jar"),
+            b"one-byte-corruption",
         )
         .unwrap();
+        let (rebuilt_bytes, rebuilt_files) =
+            populate_processor_cache(&request, &cache, "cache-test-0003", &AtomicBool::new(false))
+                .unwrap();
         assert_eq!((rebuilt_bytes, rebuilt_files), (payload.len() as u64, 1));
-        assert_eq!(fs::read(cache.join("generated/forge-client.jar")).unwrap(), payload);
-        assert!(!temp.path().join("cache/.key-stage-cache-test-0001").exists());
-        assert!(!temp.path().join("cache/.key-stage-cache-test-0003").exists());
+        assert_eq!(
+            fs::read(cache.join("generated/forge-client.jar")).unwrap(),
+            payload
+        );
+        assert!(!temp
+            .path()
+            .join("cache/.key-stage-cache-test-0001")
+            .exists());
+        assert!(!temp
+            .path()
+            .join("cache/.key-stage-cache-test-0003")
+            .exists());
     }
 
     #[test]
     fn processor_cache_population_rejects_corrupt_source_without_publishing() {
-        use tl_loader::runtime::{ApprovedProcessor, ExpectedOutput, ProcessorRunRequest, VerifiedProcessorJar};
+        use tl_loader::runtime::{
+            ApprovedProcessor, ExpectedOutput, ProcessorRunRequest, VerifiedProcessorJar,
+        };
         let temp = tempfile::tempdir().unwrap();
         let stage = temp.path().join("fresh-stage");
         fs::create_dir(&stage).unwrap();
         fs::create_dir(stage.join("generated")).unwrap();
-        fs::write(stage.join("generated/forge-client.jar"), b"one byte changed").unwrap();
+        fs::write(
+            stage.join("generated/forge-client.jar"),
+            b"one byte changed",
+        )
+        .unwrap();
         let request = ProcessorRunRequest {
             minecraft_version: "1.20.1".into(),
             java: temp.path().join("java.exe"),
@@ -958,13 +993,14 @@ mod tests {
             &cache,
             "cache-test-0002",
             &AtomicBool::new(false),
-        ).is_err());
+        )
+        .is_err());
         assert!(!cache.exists());
     }
 
     #[test]
     fn processor_cache_lock_wait_observes_cancellation() {
-        use std::sync::{Arc, atomic::AtomicBool};
+        use std::sync::{atomic::AtomicBool, Arc};
         let temp = tempfile::tempdir().unwrap();
         let lock_path = temp.path().join("processor.lock");
         let held = acquire_processor_cache_lock(&lock_path, &AtomicBool::new(false)).unwrap();
@@ -976,7 +1012,10 @@ mod tests {
         });
         std::thread::sleep(Duration::from_millis(150));
         cancelled.store(true, Ordering::SeqCst);
-        assert!(worker.join().unwrap(), "second writer must wait and honor cancellation");
+        assert!(
+            worker.join().unwrap(),
+            "second writer must wait and honor cancellation"
+        );
         drop(held);
         assert!(!lock_path.exists());
     }
