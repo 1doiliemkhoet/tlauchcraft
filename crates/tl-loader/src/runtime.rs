@@ -151,7 +151,7 @@ pub enum ProcessorExecutionProvenance {
     VerifiedCacheRestore,
 }
 
-/// Outcome of the cache lookup. This is telemetry, never a verification token.
+/// Outcome of a processor cache lookup; telemetry only, never a verification token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProcessorCacheDisposition {
     Hit,
@@ -213,7 +213,10 @@ impl VerifiedProcessorExecution {
     /// Explicitly opted-in, official/pinned Forge 1.16.5 host-consent path.
     /// The Windows Job Object contains process lifetime/descendants only; it is
     /// NOT a network or filesystem sandbox and does not isolate user files.
-     #[cfg(windows)]
+    /// This host path is distinct from the separately managed offline
+    /// VirtualBox runner, whose VM boundary is responsible for network/file isolation.
+    /// Installer/profile metadata are pinned and upstream processor JARs rehashed.
+    #[cfg(windows)]
     #[allow(clippy::too_many_arguments)]
     pub fn run_official_windows_1165(
         selection: &PackForgeSelection,
@@ -231,8 +234,8 @@ impl VerifiedProcessorExecution {
         ).map(|(execution, _)| execution)
     }
 
-    /// Cache-aware Forge runner. The opaque proof is still constructed only
-    /// inside tl-loader; callers receive the same sealed VerifiedProcessorExecution.
+    /// Forge 1.20.1 entry point: validate cache before Java, otherwise run the
+    /// exact same guarded processor path and return sealed execution evidence.
     #[cfg(windows)]
     #[allow(clippy::too_many_arguments)]
     pub fn run_official_windows_1165_with_cache(
@@ -286,8 +289,6 @@ impl VerifiedProcessorExecution {
         verify_sha1(official_installer, release.installer_sha1)?;
         valid_sha1(approved_java_sha1)?;
         verify_sha1(&bindings.java, approved_java_sha1)?;
-        // No caller-supplied JSON may change the approved, checksum-pinned
-        // toolchain or the full officially audited profile/version metadata.
         release.verify_metadata(profile_json, derived)?;
         let plan = prepare_forge_1165(profile_json, derived, bindings);
         if plan.state != PrepareState::Verified || !plan.unresolved.is_empty() {
@@ -297,38 +298,43 @@ impl VerifiedProcessorExecution {
         if request.processors.len() != release.processor_count() {
             return Err(LoaderError::NeedsInstallerExecution);
         }
+
         let mut cache_disposition = ProcessorCacheDisposition::Miss;
         if let Some((cache_root, cache_key)) = cache {
             match Self::restore_verified_processor_execution_from_cache(&request, cache_root, cache_key) {
                 Ok(restored) => return Ok((restored, ProcessorCacheDisposition::Hit)),
                 Err(error) => {
-                    let disposition = if matches!(&error, LoaderError::UnsupportedReleaseForCacheRestore { .. }) {
+                    cache_disposition = if matches!(
+                        &error,
+                        LoaderError::UnsupportedReleaseForCacheRestore { .. }
+                    ) {
                         ProcessorCacheDisposition::Unsupported
                     } else if cache_root.exists() {
                         ProcessorCacheDisposition::Invalidated
                     } else {
                         ProcessorCacheDisposition::Miss
                     };
-                    // Cache errors never authorize execution. They only select
-                    // the normal, independently verified fresh processor path.
+                    // Cache failure is deliberately non-fatal; fresh execution
+                    // still goes through all existing permit, hash and Job checks.
                     let _ = error;
-                    cache_disposition = disposition;
-                            let mut report = run_verified_processors(&request);
+                }
+            }
+        }
+
+        let mut report = run_verified_processors(&request);
         let permit = ExecutionPermit {
             approved_executable_sha1s: request
                 .processors
                 .iter()
                 .map(|p| p.executable.sha1.clone())
                 .collect(),
-            restricted_environment_attested: true, // Job creation is enforced in execute().
+            restricted_environment_attested: true,
             approved_stage_parent: request
                 .stage_root
                 .parent()
                 .ok_or(LoaderError::InvalidInput)?
                 .to_path_buf(),
         };
-        // A duplicate executable across processors is valid: verify the set
-        // once so duplicate invocation does not bypass any hash policy.
         let mut approved_hashes = permit.approved_executable_sha1s;
         approved_hashes.sort();
         approved_hashes.dedup();
@@ -348,19 +354,14 @@ impl VerifiedProcessorExecution {
             return Err(LoaderError::NeedsInstallerExecution);
         }
         report.outcome = ProcessorOutcome::Verified;
-        Ok((Self {
-            request,
-            report,
-            provenance: ProcessorExecutionProvenance::FreshProcessorExecution,
-        }, cache_disposition))
-        }eedsInstallerExecution);
-        }
-        report.outcome = ProcessorOutcome::Verified;
-        Ok(Self {
-            request,
-            report,
-            provenance: ProcessorExecutionProvenance::FreshProcessorExecution,
-        })
+        Ok((
+            Self {
+                request,
+                report,
+                provenance: ProcessorExecutionProvenance::FreshProcessorExecution,
+            },
+            cache_disposition,
+        ))
     }
 
     /// Reconstitute opaque verified evidence from an immutable Forge 1.20.1-47.4.10
