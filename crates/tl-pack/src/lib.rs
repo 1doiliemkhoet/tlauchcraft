@@ -13,6 +13,7 @@ pub mod instance_manifest;
 pub mod lan_compat;
 pub mod manual_import;
 pub mod modrinth;
+pub mod modrinth_search;
 pub mod normalized;
 pub mod publisher;
 pub mod staged_receipt;

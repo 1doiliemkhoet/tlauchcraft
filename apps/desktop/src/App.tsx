@@ -1,5 +1,7 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
+import ContentCatalog from './ContentCatalog';
+import { memoryPreset, type MemoryPreset } from './memoryPresets';
 import { Activity, Box, CircleHelp, Download, FolderArchive, Gamepad2, HardDrive, LayoutDashboard, Monitor, Palette, Play, Settings2, ShieldAlert, Terminal, Trash2, Users, Wifi, XCircle } from 'lucide-react';
 import { backendError, installFailure, terminalInstallEvent, canPlayInstance, canCancelInstall, validateJavaForm, backendStatusLine, backendStatusSignature, isInstallPending, downloadEventsForView, statusPollInterval } from './desktopState';
 import { EMPTY_CAPABILITIES, negotiate, operations, safeArchive, safePercent, subscribeProgress, type Capabilities, type Feature, type GameInstance, type OfflineProfile, type ProgressEvent, type PackMetadata, type CurseForgeResolveReport, type CurseForgeStageReport, type StagedPackReceipt, type InstalledPackMod, type JavaSettings, type MemoryInfo, type GameStatus, type LaunchPreflight } from './backend';
@@ -419,7 +421,7 @@ export default function App() {
           </Notice>)}
           {!caps.features.game && <Unavailable feature="game"/>}
         </div>}
-        {page === 'modpacks' && <div className="panel"><div className="panel">
+        {page === 'modpacks' && <div className="panel"><ContentCatalog/><div className="panel">
         <h3>Import Installed CurseForge — Chỉ cần thư mục</h3>
         <p className="muted">Chọn folder modpack CurseForge đã cài đầy đủ, có minecraftinstance.json và mods/. Không cần ZIP gốc, CurseForge API key hay tải lại mod.</p>
         <p className="muted">Launcher dùng metadata local để xác định Minecraft/Forge và danh sách mod, sao chép các JAR cùng cấu hình thường dùng vào instance riêng, hash lại file và không chạm tới saves/worlds gốc. Hỗ trợ release đã kiểm định: Forge 1.16.5 (Java 8) và 1.20.1/47.4.0 (Java 17); gameplay phiên bản mới cần test thực tế.</p>
@@ -530,6 +532,17 @@ export default function App() {
           </div>
           {memoryInfo && <div className="item"><HardDrive size={18}/> System RAM <span>Total {memoryInfo.total_mb} MB · Available {memoryInfo.available_mb} MB (not a limit)</span></div>}
           {javaSettings && <div>
+            <h3>Gợi ý RAM theo cấu hình</h3>
+            <p className="muted">Chỉ điền Xms/Xmx vào biểu mẫu. Bấm Save Java &amp; Memory để lưu. Không cài thêm mod, không sửa JVM flags khác và không giới hạn RAM chỉnh tay.</p>
+            <div className="form-row">
+              {(['light', 'balanced', 'heavy'] as MemoryPreset[]).map(preset => {
+                const heap = memoryPreset(memoryInfo?.total_mb ?? 0, preset);
+                return <button key={preset} disabled={busy || !heap || javaSettings.instance_id !== selectedInstance}
+                  onClick={() => { if (heap) setJavaSettings(old => old?.instance_id === selectedInstance ? {...old, ...heap} : old); }}>
+                  {({light: 'Nhẹ / Vanilla', balanced: 'Cân bằng', heavy: 'Modpack nặng'})[preset]} {heap ? '· ' + heap.xmx_mb + ' MB' : ''}
+                </button>;
+              })}
+            </div>
             <div className="form-row">
               <label>Initial RAM (Xms MB)
                 <input aria-label="Initial RAM MB" type="number" min={256} step={128} value={javaSettings.xms_mb}
