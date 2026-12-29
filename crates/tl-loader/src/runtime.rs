@@ -412,21 +412,24 @@ fn restore_verified_processor_execution_from_cache_with_pins(
     let mut restored_request = request.clone();
     restored_request.stage_root = cache_root.to_path_buf();
     let mut verified_outputs = Vec::with_capacity(declared.len());
-    for (relative, expected_sha1) in &declared {
-        let path = cache_root.join(relative);
-        reject_protected_storage_path(&path)?;
-        reject_symlink_ancestors(&path)?;
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|e| LoaderError::InvalidMetadata(format!("cached output missing {relative}: {e}")))?;
-        if !metadata.is_file() || metadata.file_type().is_symlink() || is_windows_reparse_point(&metadata) {
-            return Err(LoaderError::InvalidMetadata(format!(
-                "cached output is not a regular non-reparse file: {relative}"
-            )));
+    for processor in &restored_request.processors {
+        for output in &processor.outputs {
+            let relative = &output.relative_path;
+            let path = cache_root.join(relative);
+            reject_protected_storage_path(&path)?;
+            reject_symlink_ancestors(&path)?;
+            let metadata = fs::symlink_metadata(&path)
+                .map_err(|e| LoaderError::InvalidMetadata(format!("cached output missing {relative}: {e}")))?;
+            if !metadata.is_file() || metadata.file_type().is_symlink() || is_windows_reparse_point(&metadata) {
+                return Err(LoaderError::InvalidMetadata(format!(
+                    "cached output is not a regular non-reparse file: {relative}"
+                )));
+            }
+            verify_sha1(&path, &output.sha1).map_err(|_| {
+                LoaderError::InvalidMetadata(format!("cached output SHA-1 mismatch: {relative}"))
+            })?;
+            verified_outputs.push(path);
         }
-        verify_sha1(&path, expected_sha1).map_err(|_| {
-            LoaderError::InvalidMetadata(format!("cached output SHA-1 mismatch: {relative}"))
-        })?;
-        verified_outputs.push(path);
     }
 
     let mut intermediate_evidence = Vec::new();
