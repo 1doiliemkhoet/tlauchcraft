@@ -47,6 +47,9 @@ impl Default for ProcessOptions {
 pub enum ProcessError {
     AlreadyRunning,
     NotRunning,
+    InvalidState(ProcessState),
+    InvalidCommand(String),
+    StopCommandRequiresGracefulStop,
     Spawn(String),
     Io(String),
     ReadyTimeout,
@@ -63,6 +66,9 @@ impl std::fmt::Display for ProcessError {
         match self {
             Self::AlreadyRunning => f.write_str("dedicated server is already starting or running"),
             Self::NotRunning => f.write_str("dedicated server has no running process"),
+            Self::InvalidState(state) => write!(f, "console commands require Running state; current state is {state}"),
+            Self::InvalidCommand(reason) => write!(f, "invalid console command: {reason}"),
+            Self::StopCommandRequiresGracefulStop => f.write_str("use stop_gracefully() to stop the dedicated server and preserve the process state machine"),
             Self::Spawn(v) => write!(f, "failed to spawn dedicated server: {v}"),
             Self::Io(v) => write!(f, "dedicated server process I/O failed: {v}"),
             Self::ReadyTimeout => f.write_str("server did not report ready before timeout"),
@@ -234,6 +240,45 @@ impl DedicatedServerManager {
                 .expect("process state poisoned");
             inner = next;
         }
+    }
+
+    /// Sends one validated console command while the supervised process is Running.
+    /// The stop command is intentionally reserved for stop_gracefully.
+    pub fn send_command(&mut self, command: &str) -> Result<(), ProcessError> {
+        if command.is_empty() || command.trim().is_empty() {
+            return Err(ProcessError::InvalidCommand(
+                "command must not be empty".into(),
+            ));
+        }
+        if command.len() > 512 {
+            return Err(ProcessError::InvalidCommand(
+                "command exceeds 512 UTF-8 bytes".into(),
+            ));
+        }
+        if command.chars().any(char::is_control) {
+            return Err(ProcessError::InvalidCommand(
+                "command must not contain control characters, CR, LF or NUL".into(),
+            ));
+        }
+        let normalized = command.trim();
+        let without_slash = normalized.strip_prefix('/').unwrap_or(normalized);
+        if without_slash.eq_ignore_ascii_case("stop") {
+            return Err(ProcessError::StopCommandRequiresGracefulStop);
+        }
+        let mut inner = self
+            .shared
+            .0
+            .lock()
+            .map_err(|_| ProcessError::Io("process state lock poisoned".into()))?;
+        if inner.state != ProcessState::Running {
+            return Err(ProcessError::InvalidState(inner.state));
+        }
+        let stdin = inner.stdin.as_mut().ok_or(ProcessError::NotRunning)?;
+        stdin
+            .write_all(command.as_bytes())
+            .and_then(|_| stdin.write_all(b"\n"))
+            .and_then(|_| stdin.flush())
+            .map_err(|error| ProcessError::Io(error.to_string()))
     }
 
     /// Sends `stop\n`; default timeout is 120 seconds, then the process is force-killed.
@@ -594,5 +639,55 @@ mod tests {
             manager.acknowledge_crash_as_stopped().unwrap();
             assert_eq!(manager.state(), ProcessState::Stopped);
         }
+    }
+    #[test]
+    fn send_command_rejects_invalid_input_and_non_running_state() {
+        let mut manager = DedicatedServerManager::new();
+        assert!(matches!(
+            manager.send_command("say hi"),
+            Err(ProcessError::InvalidState(ProcessState::Stopped))
+        ));
+        manager.simulate_running_for_test();
+        for command in ["", "  ", "say\nstop", "say\0hi", "say\rhi", "say\thi"] {
+            assert!(
+                matches!(
+                    manager.send_command(command),
+                    Err(ProcessError::InvalidCommand(_))
+                ),
+                "{command:?}"
+            );
+        }
+        assert!(matches!(
+            manager.send_command(&"x".repeat(513)),
+            Err(ProcessError::InvalidCommand(_))
+        ));
+        assert!(matches!(
+            manager.send_command("stop"),
+            Err(ProcessError::StopCommandRequiresGracefulStop)
+        ));
+        assert!(matches!(
+            manager.send_command("/STOP"),
+            Err(ProcessError::StopCommandRequiresGracefulStop)
+        ));
+    }
+
+    #[test]
+    fn send_command_writes_one_line_to_running_server() {
+        let (exe, args) = stub_command("normal");
+        let mut manager = DedicatedServerManager::new();
+        manager
+            .start(
+                &exe,
+                &args,
+                Path::new(env!("CARGO_MANIFEST_DIR")),
+                ProcessOptions {
+                    ready_timeout: Duration::from_secs(8),
+                    stop_timeout: Duration::from_secs(3),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        manager.send_command("say bridge works").unwrap();
+        manager.stop_gracefully().unwrap();
     }
 }
