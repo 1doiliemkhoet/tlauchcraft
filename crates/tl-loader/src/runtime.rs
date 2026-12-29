@@ -175,11 +175,12 @@ impl VerifiedProcessorExecution {
         })
     }
 
-    /// An EXPLICITLY OPTED-IN, official/pinned Forge 1.16.5 adapter on Windows.
-    /// This runs Java on the host as the current user inside a Windows Job
-    /// Object, not a Sandbox. It cannot prevent access to user files/network.
-    /// The official installer, entire profile and derived metadata are pinned,
-    /// and the graph is re-prepared from locally rehashed upstream JARs.
+    /// Explicitly opted-in, official/pinned Forge 1.16.5 host-consent path.
+    /// The Windows Job Object contains process lifetime/descendants only; it is
+    /// NOT a network or filesystem sandbox and does not isolate user files.
+    /// This host path is distinct from the separately managed offline
+    /// VirtualBox runner, whose VM boundary is responsible for network/file isolation.
+    /// Installer/profile metadata are pinned and upstream processor JARs rehashed.
     #[cfg(windows)]
     #[allow(clippy::too_many_arguments)]
     pub fn run_official_windows_1165(
@@ -303,6 +304,8 @@ fn validate_execution_permit(
             ));
         }
     }
+    reject_protected_storage_path(&request.stage_root)?;
+    reject_protected_storage_path(&permit.approved_stage_parent)?;
     reject_symlink_ancestors(&request.stage_root)?;
     reject_symlink_ancestors(&permit.approved_stage_parent)?;
     let mut approved = std::collections::BTreeSet::new();
@@ -377,7 +380,9 @@ fn execute(
     {
         return Err(LoaderError::InvalidInput);
     }
-    // Reject symlinks in existing ancestor paths, including the Java executable.
+    // Refuse protected Minecraft data roots before any fresh stage is created.
+    reject_protected_storage_path(&request.stage_root)?;
+    // Reject symlinks and all Windows reparse-point ancestors, including Java.
     reject_symlink_ancestors(&request.stage_root)?;
     reject_symlink_ancestors(&request.java)?;
     // Verify everything before running the first processor or creating staging.
@@ -613,6 +618,11 @@ pub(crate) fn validate_processor(processor: &ApprovedProcessor) -> Result<(), Lo
 
 /// Trust gate shared with the Forge graph resolver. Validates origin *and* bytes.
 pub(crate) fn validate_verified_artifact(file: &VerifiedProcessorJar) -> Result<(), LoaderError> {
+    // The artifact's full path includes its Maven root. Checking every
+    // component therefore protects both the JAR and a Maven root nested below
+    // worlds/profiles, including Windows paths written with either separator.
+    reject_protected_storage_path(&file.path)?;
+    reject_symlink_ancestors(&file.path)?;
     let origin_ok = if matches!(
         file.coordinate.as_str(),
         "net.minecraft:client:1.16.5" | "net.minecraft:client:1.20.1"
@@ -719,13 +729,53 @@ pub(crate) fn verify_sha1(path: &Path, sha1: &str) -> Result<(), LoaderError> {
     Ok(())
 }
 
+fn reject_protected_storage_path(path: &Path) -> Result<(), LoaderError> {
+    // Do not rely on Path::components alone: on non-Windows test hosts a
+    // Windows backslash path is one opaque component. Treat both separators
+    // uniformly and fail closed on dot-segment aliases and Win32 trailing-dot
+    // or trailing-space aliases.
+    let raw = path.as_os_str().to_string_lossy().replace('\\\\', "/");
+    if raw.split('/').any(|component| {
+        let component = component.trim_end_matches(|ch| ch == '.' || ch == ' ');
+        component.eq_ignore_ascii_case("worlds") || component.eq_ignore_ascii_case("profiles")
+    }) {
+        return Err(LoaderError::InvalidMetadata(
+            "stage or Maven path under worlds/profiles is forbidden".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn reject_symlink_ancestors(path: &Path) -> Result<(), LoaderError> {
     for part in path.ancestors() {
-        if part.is_symlink() {
-            return Err(LoaderError::InvalidInput);
+        match fs::symlink_metadata(part) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || is_windows_reparse_point(&metadata) {
+                    return Err(LoaderError::InvalidInput);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(LoaderError::InvalidMetadata(format!(
+                    "cannot inspect processor path component {}: {error}",
+                    part.display()
+                )));
+            }
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn is_windows_reparse_point(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_windows_reparse_point(_metadata: &fs::Metadata) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -814,6 +864,75 @@ mod tests {
         assert!(!bindings.stage_root.exists());
         fs::remove_dir_all(root).unwrap();
     }
+    #[cfg(windows)]
+    #[test]
+    fn stage_and_maven_roots_reject_worlds_profiles_and_backslash_aliases() {
+        let stage_worlds = PathBuf::from(r"C:\\Users\\tester\\worlds\\forge-execution\\stage");
+        let maven_profiles = PathBuf::from(r"C:/Users/tester/profiles/.minecraft/libraries");
+        let mixed_separator_alias = PathBuf::from(r"C:\\Users/tester\\cache\\..\\profiles\\maven");
+        let trailing_dot_alias = PathBuf::from(r"C:/Users/tester/worlds./libraries");
+        for protected in [
+            stage_worlds,
+            maven_profiles,
+            mixed_separator_alias,
+            trailing_dot_alias,
+        ] {
+            assert!(
+                reject_protected_storage_path(&protected).is_err(),
+                "protected Windows path accepted: {}",
+                protected.display()
+            );
+        }
+        assert!(reject_protected_storage_path(Path::new(
+            r"C:\\Users\\tester\\.tl-cache\\maven"
+        ))
+        .is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reparse_point_junction_rejected_for_jar_and_fresh_stage_parent() {
+        use std::os::windows::fs::MetadataExt;
+
+        let root = scratch();
+        let target = root.join("real-maven");
+        let junction = root.join("junction-maven");
+        fs::create_dir_all(&target).unwrap();
+        let jar = target.join("processor.jar");
+        fs::write(&jar, b"processor bytes").unwrap();
+
+        let status = std::process::Command::new("cmd.exe")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                junction.to_str().unwrap(),
+                target.to_str().unwrap(),
+            ])
+            .status()
+            .expect("Windows cmd.exe must be available for junction regression");
+        assert!(status.success(), "could not create directory junction");
+
+        let junction_metadata = fs::symlink_metadata(&junction).unwrap();
+        assert_ne!(
+            junction_metadata.file_attributes() & 0x0400,
+            0,
+            "fixture must be a FILE_ATTRIBUTE_REPARSE_POINT"
+        );
+        let jar_through_junction = junction.join("processor.jar");
+        assert!(
+            reject_symlink_ancestors(&jar_through_junction).is_err(),
+            "JAR input through a junction/reparse point must be rejected"
+        );
+        let fresh_stage = junction.join("new-stage");
+        assert!(
+            reject_symlink_ancestors(&fresh_stage).is_err(),
+            "fresh stage parent reparse point must be rejected before creation"
+        );
+        assert!(!fresh_stage.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn invalid_processor_refused_before_stage() {
         let (root, mut p) = fixture();
