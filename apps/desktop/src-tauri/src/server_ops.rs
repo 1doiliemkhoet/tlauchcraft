@@ -4,7 +4,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tl_lan::dedicated::{
     backup_world, build_forge_1201_plan, create_instance, discover_java17, import_server_pack_with_progress,
     list_backups, list_instances, list_players, open_instance, restore_world, update_server_properties,
-    validate_server_id, BackupEntry, BackupReport, DedicatedServerError, DedicatedServerManager,
+    validate_server_id, BackupEntry, DedicatedServerError, DedicatedServerManager,
     DedicatedServerManifest, DedicatedServerPaths, ImportProgress, ManagedServerProperties,
     NetworkProfile, OfflinePlayer, ProcessOptions, ProcessState, ServerEvent,
 };
@@ -89,6 +89,15 @@ fn paths(app: &AppHandle, server_id: &str) -> Result<DedicatedServerPaths, Strin
 }
 fn map_core_error(error: DedicatedServerError) -> String {
     format!("{}: {}", error.code(), error)
+}
+fn validate_console_input(command: &str) -> Result<(), String> {
+    if command.trim().is_empty() { return Err("INVALID_COMMAND: command must not be empty".into()); }
+    if command.len() > 512 { return Err("INVALID_COMMAND: command exceeds 512 bytes".into()); }
+    if command.chars().any(char::is_control) { return Err("INVALID_COMMAND: control characters are not allowed".into()); }
+    if command.trim().eq_ignore_ascii_case("stop") || command.trim().eq_ignore_ascii_case("/stop") {
+        return Err("STOP_COMMAND_REQUIRES_GRACEFUL_STOP: use the Graceful Stop button (stop_gracefully)".into());
+    }
+    Ok(())
 }
 fn manager_for(state: &ServerOpsState, server_id: &str) -> Result<Arc<Mutex<DedicatedServerManager>>, String> {
     validate_server_id(server_id).map_err(|e| format!("INVALID_SERVER_ID: {e}"))?;
@@ -193,11 +202,10 @@ pub async fn server_start(app: AppHandle, state: State<'_, ServerOpsState>, serv
     let id = server_id.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut m = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?;
-        m.start(&plan.java.executable, &plan.args, &plan.working_directory, ProcessOptions::default())
-            .map_err(|e| format!("SERVER_START: {e}"))?;
+        let result = m.start(&plan.java.executable, &plan.args, &plan.working_directory, ProcessOptions::default());
         drop(m);
         collect_events(app_for_thread, state_for_thread, id, manager_for_thread);
-        Ok(())
+        result.map_err(|e| format!("SERVER_START: {e}"))
     }).await.map_err(|e| format!("SERVER_START_WORKER: {e}"))?
 }
 #[tauri::command]
@@ -298,6 +306,14 @@ mod tests {
     fn validates_server_id_before_manager_lookup() {
         assert!(validate_server_id("../world").is_err());
         assert!(validate_server_id("server_01").is_ok());
+    }
+    #[test]
+    fn console_input_is_bounded_and_stop_is_reserved_for_graceful_stop() {
+        assert!(validate_console_input("say hello").is_ok());
+        assert!(validate_console_input("").unwrap_err().starts_with("INVALID_COMMAND:"));
+        assert!(validate_console_input(&"x".repeat(513)).unwrap_err().starts_with("INVALID_COMMAND:"));
+        assert!(validate_console_input("say\\nstop").unwrap_err().starts_with("INVALID_COMMAND:"));
+        assert!(validate_console_input("/stop").unwrap_err().starts_with("STOP_COMMAND_REQUIRES_GRACEFUL_STOP:"));
     }
     #[test]
     fn core_error_codes_are_preserved_for_ipc() {
