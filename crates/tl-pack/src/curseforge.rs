@@ -407,7 +407,7 @@ fn resolve_one(
     } else {
         FileAvailability::InvalidMetadata
     };
-    let reason = match availability {
+    let reason = match &availability {
         FileAvailability::Available => "Approved URL and trusted SHA-1/size resolved",
         FileAvailability::NeedsManualDownload => {
             "Direct download unavailable; manual import allowed after SHA-1/size verification"
@@ -624,7 +624,7 @@ mod tests {
         assert!(!result.ready);
     }
     #[test]
-    fn rejects_untrusted_delivery_hosts {
+    fn rejects_untrusted_delivery_hosts() {
         for url in [
             "http://edge.forgecdn.net/file",
             "https://127.0.0.1/file",
