@@ -452,6 +452,12 @@ fn restore_verified_processor_execution_from_cache_with_pins(
 
     let mut restored_request = request.clone();
     restored_request.stage_root = cache_root.to_path_buf();
+    // Intermediate JARs (for example MC_SRG) have no publisher-pinned SHA-1.
+    // They are not restored: only release-pinned final JARs and other declared
+    // outputs are eligible for cache reuse.
+    for processor in &mut restored_request.processors {
+        processor.intermediate_outputs.clear();
+    }
     let mut verified_outputs = Vec::with_capacity(declared.len());
     for processor in &restored_request.processors {
         for output in &processor.outputs {
@@ -477,33 +483,7 @@ fn restore_verified_processor_execution_from_cache_with_pins(
         }
     }
 
-    let mut intermediate_evidence = Vec::new();
-    for (producer_index, processor) in request.processors.iter().enumerate() {
-        for relative in &processor.intermediate_outputs {
-            safe_stage_relative(relative)?;
-            let path = cache_root.join(relative);
-            reject_protected_storage_path(&path)?;
-            reject_symlink_ancestors(&path)?;
-            let metadata = fs::symlink_metadata(&path).map_err(|e| {
-                LoaderError::InvalidMetadata(format!("cached intermediate missing {relative}: {e}"))
-            })?;
-            if !metadata.is_file()
-                || metadata.file_type().is_symlink()
-                || is_windows_reparse_point(&metadata)
-                || metadata.len() == 0
-            {
-                return Err(LoaderError::InvalidMetadata(format!(
-                    "cached intermediate is not a regular non-reparse file: {relative}"
-                )));
-            }
-            intermediate_evidence.push(IntermediateEvidence {
-                producer_index,
-                relative_path: relative.clone(),
-                observed_sha1: hash_file(&path)?,
-                size_bytes: metadata.len(),
-            });
-        }
-    }
+    let intermediate_evidence = Vec::new();
 
     // "completed" means the six graph steps are satisfied by the verified
     // cache, not that Java ran. Provenance above keeps this distinction auditable.
