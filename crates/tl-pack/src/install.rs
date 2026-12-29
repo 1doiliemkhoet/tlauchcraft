@@ -274,35 +274,35 @@ fn download_file(
 
 /// Starts a new staging transaction, retains incomplete staging on failure for
 /// diagnosis/manual repair, and reports EVERY required missing mod.
-/// Download a set of distinct manifest destinations with bounded worker count.
-/// The input and output vectors retain manifest order regardless of completion order.
-fn download_files_bounded(
-    files: &[&CurseForgeFile],
-    stage: &Path,
-    cancelled: &AtomicBool,
-) -> Vec<Result<InstalledMod, String>> {
-    if files.is_empty() {
+/// Generic bounded worker pool. Results are stored by input index, not
+/// completion order, so callers retain deterministic manifest ordering.
+fn bounded_parallel_map<T, R, F>(items: &[T], max_workers: usize, operation: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
+{
+    if items.is_empty() {
         return Vec::new();
     }
     let next = AtomicUsize::new(0);
     let results = Mutex::new(
-        (0..files.len())
+        (0..items.len())
             .map(|_| None)
-            .collect::<Vec<Option<Result<InstalledMod, String>>>>(),
+            .collect::<Vec<Option<R>>>(),
     );
-    let workers = MAX_PARALLEL_MOD_DOWNLOADS.min(files.len());
+    let workers = max_workers.max(1).min(items.len());
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
+            let operation = &operation;
+            let next = &next;
+            let results = &results;
+            scope.spawn(move || loop {
                 let index = next.fetch_add(1, Ordering::Relaxed);
-                if index >= files.len() {
+                if index >= items.len() {
                     break;
                 }
-                let result = if cancelled.load(Ordering::Relaxed) {
-                    Err("cancelled".into())
-                } else {
-                    download_file(files[index], stage, cancelled)
-                };
+                let result = operation(&items[index]);
                 if let Ok(mut slots) = results.lock() {
                     slots[index] = Some(result);
                 } else {
@@ -315,8 +315,23 @@ fn download_files_bounded(
         .into_inner()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .into_iter()
-        .map(|slot| slot.unwrap_or_else(|| Err("download worker did not produce a result".into())))
+        .map(|slot| slot.expect("bounded worker omitted an indexed result"))
         .collect()
+}
+
+/// Download a set of distinct manifest destinations with bounded worker count.
+fn download_files_bounded(
+    files: &[&CurseForgeFile],
+    stage: &Path,
+    cancelled: &AtomicBool,
+) -> Vec<Result<InstalledMod, String>> {
+    bounded_parallel_map(files, MAX_PARALLEL_MOD_DOWNLOADS, |entry| {
+        if cancelled.load(Ordering::Relaxed) {
+            Err("cancelled".into())
+        } else {
+            download_file(entry, stage, cancelled)
+        }
+    })
 }
 
 /// Caller must never treat a staged directory as a playable, READY instance.
@@ -550,6 +565,31 @@ pub fn record_manual_import(
 mod tests {
     use super::*;
     use std::io::Cursor;
+    #[test]
+    fn pooled_download_client_is_reused() {
+        let first = download_http_client().unwrap();
+        let second = download_http_client().unwrap();
+        assert!(std::ptr::eq(first, second));
+    }
+
+    #[test]
+    fn bounded_workers_preserve_input_order_and_respect_limit() {
+        use std::sync::atomic::AtomicUsize;
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let items = (0..32usize).collect::<Vec<_>>();
+        let results = bounded_parallel_map(&items, 3, |item| {
+            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(3));
+            active.fetch_sub(1, Ordering::SeqCst);
+            item * 2
+        });
+        assert_eq!(results, (0..32usize).map(|item| item * 2).collect::<Vec<_>>());
+        assert!(peak.load(Ordering::SeqCst) <= 3);
+        assert!(peak.load(Ordering::SeqCst) > 1);
+    }
+
     #[test]
     fn cdn_request_is_anonymous_even_when_api_key_is_configured() {
         // Fake HTTP request: does not send network traffic or need a real secret.
