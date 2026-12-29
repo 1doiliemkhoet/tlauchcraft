@@ -10,7 +10,6 @@ const codeHelp: Record<string,string> = {
   JAVA_VERSION_MISMATCH:'Java tìm thấy không phải phiên bản 17.',
   FORGE_LAUNCHER_NOT_FOUND:'Không tìm thấy Forge server launcher trong pack.',
   BACKUP_WORLD_BUSY:'Server phải ở trạng thái Stopped mới được backup/restore.',
-  FORGE_LAUNCHER_NOT_FOUND:'Không tìm thấy Forge launcher tương thích.'
 };
 function errorCode(error: unknown) {
   const value = String(error);
@@ -156,7 +155,7 @@ export default function DedicatedServerPanel() {
     </section>
     <section className="panel-sub">
       <h3>Live Console</h3>
-      <pre className="logbox" aria-label="Dedicated server console">{logs.slice(-500).map((l,i)=>`[${l.stream}] ${l.line}`).join('\n') || 'Chưa có log.'}</pre>
+      <pre className="logbox" aria-label="Dedicated server console">{logs.slice(-500).map(l=>`[${l.stream}] ${l.line}`).join('\n') || 'Chưa có log.'}</pre>
       <div className="form-row"><input aria-label="Server console command" value={command} disabled={!running} onChange={e=>setCommand(e.target.value)} onKeyDown={e=>{if(e.key==='Enter' && running && command.trim()) void send();}} placeholder="say hello"/><button disabled={!running || busy || !command.trim()} onClick={()=>void send()}>Send</button></div>
       <p className="muted">Tối đa 500 dòng hiển thị. Lệnh stop hoặc /stop bị chặn; dùng Graceful Stop.</p>
     </section>
