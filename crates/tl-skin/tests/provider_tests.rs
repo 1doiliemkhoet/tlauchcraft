@@ -339,7 +339,6 @@ fn forge_slim_provider_stages_a_selected_texture() {
     }
 }
 
-
 fn png_height(height: u32) -> Vec<u8> {
     encode_png(&SkinImage {
         height,
@@ -356,8 +355,7 @@ fn forge_config_opt_in_adds_lan_source_and_opt_out_removes_stale_root() {
     let root = "http://192.168.1.42:8765/";
 
     configure_forge(dir.path(), &Model::Classic, Some(root)).unwrap();
-    let active: serde_json::Value =
-        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let active: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let sources = active["loadlist"].as_array().unwrap();
     assert_eq!(sources.len(), 2);
     assert_eq!(sources[0]["name"], "TLaunchCraftLocal");
@@ -369,8 +367,7 @@ fn forge_config_opt_in_adds_lan_source_and_opt_out_removes_stale_root() {
 
     // The same config writer is invoked on Singleplayer / LAN-disabled launches.
     tl_skin::provider::configure_forge_local(dir.path(), &Model::Classic).unwrap();
-    let local_only: serde_json::Value =
-        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let local_only: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(local_only["loadlist"].as_array().unwrap().len(), 1);
     assert_eq!(local_only["loadlist"][0]["name"], "TLaunchCraftLocal");
     assert!(!fs::read_to_string(&path).unwrap().contains("192.168.1.42"));
@@ -425,15 +422,8 @@ fn guest_skin_upload_payload_supports_classic_and_slim_but_not_legacy_slim() {
     );
 
     let slim_bytes = png_height(64);
-    let slim = prepare_skin_upload(
-        root,
-        token,
-        peer_id,
-        "GuestSlim",
-        &Model::Slim,
-        &slim_bytes,
-    )
-    .unwrap();
+    let slim =
+        prepare_skin_upload(root, token, peer_id, "GuestSlim", &Model::Slim, &slim_bytes).unwrap();
     assert_eq!(slim.skin_model(), "slim");
     assert_eq!(slim.png_bytes(), slim_bytes);
 

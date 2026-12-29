@@ -456,7 +456,10 @@ pub struct PreparedSkinUpload<'a> {
 
 impl PreparedSkinUpload<'_> {
     pub fn endpoint(&self) -> String {
-        format!("http://{}:{}/api/v1/skins", self.endpoint.ip, self.endpoint.port)
+        format!(
+            "http://{}:{}/api/v1/skins",
+            self.endpoint.ip, self.endpoint.port
+        )
     }
 
     pub fn offline_username(&self) -> &str {
@@ -528,7 +531,10 @@ fn valid_http_header_value(value: &str, maximum: usize) -> bool {
 }
 
 fn send_prepared_skin_upload(request: &PreparedSkinUpload<'_>) -> crate::Result<u16> {
-    let address = SocketAddr::V4(SocketAddrV4::new(request.endpoint.ip, request.endpoint.port));
+    let address = SocketAddr::V4(SocketAddrV4::new(
+        request.endpoint.ip,
+        request.endpoint.port,
+    ));
     let mut stream = TcpStream::connect_timeout(&address, LAN_SKIN_HTTP_TIMEOUT)?;
     stream.set_read_timeout(Some(LAN_SKIN_HTTP_TIMEOUT))?;
     stream.set_write_timeout(Some(LAN_SKIN_HTTP_TIMEOUT))?;
@@ -551,7 +557,9 @@ fn send_prepared_skin_upload(request: &PreparedSkinUpload<'_>) -> crate::Result<
     let mut status_line = String::new();
     let status_bytes = response.read_line(&mut status_line)?;
     if status_bytes == 0 || status_bytes > MAX_HTTP_RESPONSE_HEAD {
-        return Err(SkinError::InvalidInput("invalid skin service HTTP response".into()));
+        return Err(SkinError::InvalidInput(
+            "invalid skin service HTTP response".into(),
+        ));
     }
     let mut fields = status_line.split_whitespace();
     let protocol = fields.next().unwrap_or_default();
@@ -560,18 +568,24 @@ fn send_prepared_skin_upload(request: &PreparedSkinUpload<'_>) -> crate::Result<
         .and_then(|value| value.parse::<u16>().ok())
         .ok_or_else(|| SkinError::InvalidInput("invalid skin service HTTP status".into()))?;
     if protocol != "HTTP/1.0" && protocol != "HTTP/1.1" {
-        return Err(SkinError::InvalidInput("unsupported skin service HTTP protocol".into()));
+        return Err(SkinError::InvalidInput(
+            "unsupported skin service HTTP protocol".into(),
+        ));
     }
     let mut consumed = status_bytes;
     loop {
         let mut line = String::new();
         let count = response.read_line(&mut line)?;
         if count == 0 {
-            return Err(SkinError::InvalidInput("incomplete skin service HTTP response".into()));
+            return Err(SkinError::InvalidInput(
+                "incomplete skin service HTTP response".into(),
+            ));
         }
         consumed += count;
         if consumed > MAX_HTTP_RESPONSE_HEAD {
-            return Err(SkinError::InvalidInput("oversized skin service HTTP response".into()));
+            return Err(SkinError::InvalidInput(
+                "oversized skin service HTTP response".into(),
+            ));
         }
         if line == "\r\n" || line == "\n" {
             break;
@@ -599,9 +613,12 @@ pub fn upload_lan_skin(
         (None, None) => Ok(None),
         (Some(token), Some(peer)) => {
             let root = skin_service_root.ok_or_else(|| {
-                SkinError::InvalidInput("LAN skin service root is required for an active peer session".into())
+                SkinError::InvalidInput(
+                    "LAN skin service root is required for an active peer session".into(),
+                )
             })?;
-            let request = prepare_skin_upload(root, token, peer, offline_username, model, png_bytes)?;
+            let request =
+                prepare_skin_upload(root, token, peer, offline_username, model, png_bytes)?;
             send_prepared_skin_upload(&request).map(Some)
         }
         _ => Err(SkinError::InvalidInput(
@@ -618,7 +635,9 @@ pub fn configure_forge(
     skin_service_root: Option<&str>,
 ) -> crate::Result<()> {
     use serde_json::{json, Value};
-    let lan_endpoint = skin_service_root.map(parse_private_lan_skin_root).transpose()?;
+    let lan_endpoint = skin_service_root
+        .map(parse_private_lan_skin_root)
+        .transpose()?;
     let root = game_dir.join("CustomSkinLoader");
     let config = root.join("CustomSkinLoader.json");
     let extras = root.join("ExtraList");
@@ -655,7 +674,9 @@ pub fn configure_forge(
             && sources[0]["name"] == CONFIG_NAME
             && sources[0]["type"] == "Legacy"
             && sources[0]["skin"] == CONFIG_SKIN
-            && sources[0]["model"].as_str().is_some_and(|m| m == "default" || m == "slim")
+            && sources[0]["model"]
+                .as_str()
+                .is_some_and(|m| m == "default" || m == "slim")
             && sources[0]["checkPNG"] == false
             && sources[0]["cape"].is_null()
             && sources[0]["elytra"].is_null();
