@@ -149,12 +149,17 @@ fn populate_processor_cache(
         if files == 0 {
             return Err("Forge processor execution declared no cacheable outputs".into());
         }
-        if fs::symlink_metadata(cache_root).is_ok() {
-            let metadata = fs::symlink_metadata(cache_root).map_err(|e| e.to_string())?;
-            if !metadata.is_dir() || metadata.file_type().is_symlink() || is_cache_reparse_point(&metadata) {
-                return Err("refusing to replace non-regular Forge processor cache root".into());
+        if let Ok(metadata) = fs::symlink_metadata(cache_root) {
+            if metadata.file_type().is_symlink() || is_cache_reparse_point(&metadata) {
+                return Err("refusing to replace symlink/reparse Forge processor cache root".into());
             }
-            fs::remove_dir_all(cache_root).map_err(|e| e.to_string())?;
+            if metadata.is_dir() {
+                fs::remove_dir_all(cache_root).map_err(|e| e.to_string())?;
+            } else if metadata.is_file() {
+                fs::remove_file(cache_root).map_err(|e| e.to_string())?;
+            } else {
+                return Err("refusing to replace special Forge processor cache root".into());
+            }
         }
         fs::rename(&stage, cache_root).map_err(|e| e.to_string())?;
         Ok((bytes, files))
