@@ -525,6 +525,72 @@ pub fn assemble_from_approved_execution(
     )
 }
 
+fn record_publish_metrics(
+    metrics: &mut crate::metrics::ImportMetrics,
+    started: std::time::Instant,
+    result: &Result<ForgeInstallRecord, String>,
+) {
+    let (bytes, files) = result.as_ref().map_or((0, 0), |record| {
+        let bytes = record.installed_mods.iter().map(|item| item.bytes).sum::<u64>()
+            .saturating_add(record.installed_libraries.iter().map(|item| item.size_bytes).sum::<u64>())
+            .saturating_add(record.verified_overrides.iter().map(|item| item.bytes).sum::<u64>())
+            .saturating_add(record.native_dlls.iter().map(|item| item.bytes).sum::<u64>());
+        let files = (record.installed_mods.len()
+            + record.installed_libraries.len()
+            + record.verified_overrides.len()
+            + record.native_dlls.len()) as u64;
+        (bytes, files)
+    });
+    metrics.record_phase(
+        crate::metrics::ImportPhase::Publish,
+        started.elapsed(),
+        bytes,
+        files,
+    );
+}
+
+/// Instrumented provider-verified publication. Hashing and READY decisions
+/// remain inside the original fail-closed publisher.
+#[allow(clippy::too_many_arguments)]
+pub fn publish_forge_from_execution_with_metrics(
+    stage: &Path,
+    destination: &Path,
+    source_archive: &Path,
+    pack: &PackMetadata,
+    resolved: &CurseForgeResolveReport,
+    evidence: ApprovedForgePublishInputs<'_>,
+    anchor_verified_receipt: impl FnOnce(&str) -> Result<(), String>,
+    metrics: &mut crate::metrics::ImportMetrics,
+) -> Result<ForgeInstallRecord, String> {
+    let started = std::time::Instant::now();
+    let result = publish_forge_from_execution(
+        stage, destination, source_archive, pack, resolved, evidence, anchor_verified_receipt,
+    );
+    record_publish_metrics(metrics, started, &result);
+    result
+}
+
+/// Instrumented local-profile publication. Local SHA-1 remains observed-only;
+/// all final file hashes are still independently verified by the publisher.
+#[allow(clippy::too_many_arguments)]
+pub fn publish_forge_from_local_execution_with_metrics(
+    stage: &Path,
+    destination: &Path,
+    source_archive: &Path,
+    pack: &PackMetadata,
+    local_mods: &[VerifiedModReceipt],
+    evidence: ApprovedForgePublishInputs<'_>,
+    anchor_verified_receipt: impl FnOnce(&str) -> Result<(), String>,
+    metrics: &mut crate::metrics::ImportMetrics,
+) -> Result<ForgeInstallRecord, String> {
+    let started = std::time::Instant::now();
+    let result = publish_forge_from_local_execution(
+        stage, destination, source_archive, pack, local_mods, evidence, anchor_verified_receipt,
+    );
+    record_publish_metrics(metrics, started, &result);
+    result
+}
+
 /// Publication paths distinguish source-verified API JARs from locally copied
 /// CurseForge JARs. Local SHA values are not upstream authentication.
 enum ModEvidence<'a> {
