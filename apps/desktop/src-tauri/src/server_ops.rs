@@ -113,7 +113,7 @@ fn push_log(state: &ServerOpsState, server_id: &str, log: ServerLog) {
     }
 }
 fn collect_events(app: AppHandle, state: ServerOpsState, server_id: String, manager: Arc<Mutex<DedicatedServerManager>>) {
-    std::thread::Builder::new().name(format!("tl-server-events-{server_id}")).spawn(move || {
+    let _ = std::thread::Builder::new().name(format!("tl-server-events-{server_id}")).spawn(move || {
         loop {
             let event = manager.lock().ok().and_then(|m| m.try_event());
             if let Some(event) = event {
@@ -152,7 +152,7 @@ fn collect_events(app: AppHandle, state: ServerOpsState, server_id: String, mana
                 std::thread::sleep(Duration::from_millis(80));
             }
         }
-    }).ok();
+    });
 }
 
 #[tauri::command]
@@ -217,7 +217,7 @@ pub async fn server_start(app: AppHandle, state: State<'_, ServerOpsState>, serv
     let state_for_thread = state.inner().clone();
     let app_for_thread = app.clone();
     let id = server_id.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
         let result = match manager.lock() {
             Ok(mut m) => m.start(&plan.java.executable, &plan.args, &plan.working_directory, ProcessOptions::default())
                 .map_err(|e| format!("SERVER_START: {e}")),
