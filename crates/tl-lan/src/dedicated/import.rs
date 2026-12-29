@@ -58,6 +58,8 @@ try {
   if ($zip.Entries.Count -eq 0 -or $zip.Entries.Count -gt $maxEntries) { throw 'INVALID_SERVER_PACK: entry count outside limits' }
   $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
   [int64]$total = 0
+  [int64]$extractedBytes = 0
+  [int]$processed = 0
   foreach ($entry in $zip.Entries) {
     $raw = $entry.FullName
     if ([string]::IsNullOrWhiteSpace($raw) -or $raw.Contains('\') -or $raw.StartsWith('/') -or $raw -match '^[A-Za-z]:' -or $raw.Contains([char]0)) {
