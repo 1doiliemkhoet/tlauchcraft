@@ -302,7 +302,7 @@ impl VerifiedProcessorExecution {
             match Self::restore_verified_processor_execution_from_cache(&request, cache_root, cache_key) {
                 Ok(restored) => return Ok((restored, ProcessorCacheDisposition::Hit)),
                 Err(error) => {
-                    let disposition = if matches!(error, LoaderError::UnsupportedReleaseForCacheRestore { .. }) {
+                    let disposition = if matches!(&error, LoaderError::UnsupportedReleaseForCacheRestore { .. }) {
                         ProcessorCacheDisposition::Unsupported
                     } else if cache_root.exists() {
                         ProcessorCacheDisposition::Invalidated
