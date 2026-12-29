@@ -1,7 +1,7 @@
 name: Forge 1.20.1 installer evidence
 on:
-  push:
-    branches: [feat/p0-forge-1201-skyfactory5]
+  pull_request:
+    branches: [develop]
     paths:
       - '.github/workflows/forge-1201-audit.yml'
       - 'crates/tl-loader/src/forge_family.rs'
@@ -9,9 +9,13 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+
+concurrency:
+  group: forge-1201-audit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   inspect:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4

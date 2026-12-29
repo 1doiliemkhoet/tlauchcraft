@@ -1,8 +1,8 @@
 name: Forge family installer metadata audit
 
 on:
-  push:
-    branches: [feat/p0-multiversion-forge-family-20261118]
+  pull_request:
+    branches: [develop]
     paths:
       - '.github/workflows/forge-family-audit.yml'
       - 'crates/tl-loader/src/forge_family.rs'
@@ -12,9 +12,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: forge-family-audit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   inspect:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -64,12 +68,10 @@ jobs:
           print("OFFICIAL_FORGE_FAMILY_METADATA_AUDIT_PASS")
       - uses: dtolnay/rust-toolchain@stable
       - name: Validate all three actual official metadata pairs with tl-loader Rust policy
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          for version in 36.2.29 36.2.34 36.2.42; do
-            cargo run --locked -p tl-loader --example forge_family_audit -- \
-              1.16.5 "$version" \
-              "target/forge-family-audit/$version/install_profile.json" \
-              "target/forge-family-audit/$version/version.json"
-          done
+          $ErrorActionPreference = 'Stop'
+          foreach ($version in @('36.2.29', '36.2.34', '36.2.42')) {
+            cargo run --locked -p tl-loader --example forge_family_audit -- 1.16.5 $version "target/forge-family-audit/$version/install_profile.json" "target/forge-family-audit/$version/version.json"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

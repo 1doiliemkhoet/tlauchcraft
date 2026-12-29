@@ -95,8 +95,8 @@ The inspector at `crates/tl-loader/scripts/inspect-forge-1165.ps1` now pins this
 
 ```powershell
 git fetch origin; git checkout feat/tl-03-forge-runtime; git pull --ff-only origin feat/tl-03-forge-runtime
-(Get-FileHash 'C:\Users\admin\Downloads\forge-1.16.5-36.2.29-installer.jar' -Algorithm SHA1).Hash.ToLowerInvariant()
-& .\crates\tl-loader\scripts\inspect-forge-1165.ps1 -Installer 'C:\Users\admin\Downloads\forge-1.16.5-36.2.29-installer.jar' -MetadataDir "$PWD\forge-36229-metadata" -ReportPath "$PWD\forge-36229-inspection.json"
+(Get-FileHash 'C:\Users\example\Downloads\forge-1.16.5-36.2.29-installer.jar' -Algorithm SHA1).Hash.ToLowerInvariant()
+& .\crates\tl-loader\scripts\inspect-forge-1165.ps1 -Installer 'C:\Users\example\Downloads\forge-1.16.5-36.2.29-installer.jar' -MetadataDir "$PWD\forge-36229-metadata" -ReportPath "$PWD\forge-36229-inspection.json"
 ```
 
 The printed SHA-1 **must equal** `7d247279cf06eed6ffcf609f36d11e34c70350f3`; command 3 verifies it independently. The third command creates the report and two exported manifests and refuses pre-existing destinations. Do **not** copy the JAR into the repository or commit evidence/artifacts containing private absolute paths without review.
@@ -139,8 +139,8 @@ let evidence = verification_from_prepare(
 
 ```powershell
 git fetch origin; git switch feat/tl-03-forge-runtime; git pull --ff-only origin feat/tl-03-forge-runtime
-(Get-FileHash 'C:\Users\admin\Downloads\forge-1.16.5-36.2.29-installer.jar' -Algorithm SHA1).Hash.ToLowerInvariant()
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\tl-loader\scripts\inspect-forge-1165.ps1 -Installer 'C:\Users\admin\Downloads\forge-1.16.5-36.2.29-installer.jar' -MetadataDir "$PWD\forge-36229-metadata" -ReportPath "$PWD\forge-36229-inspection.json"
+(Get-FileHash 'C:\Users\example\Downloads\forge-1.16.5-36.2.29-installer.jar' -Algorithm SHA1).Hash.ToLowerInvariant()
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\tl-loader\scripts\inspect-forge-1165.ps1 -Installer 'C:\Users\example\Downloads\forge-1.16.5-36.2.29-installer.jar' -MetadataDir "$PWD\forge-36229-metadata" -ReportPath "$PWD\forge-36229-inspection.json"
 ```
 
 Run the last command only for this reviewed, trusted repository script. Process-scoped `-ExecutionPolicy Bypass` does not change machine/user policy persistently; it is not a recommendation to disable system-wide policy. Confirm printed SHA-1 `7d247279cf06eed6ffcf609f36d11e34c70350f3`. Existing metadata output directories must be renamed or moved before re-running because the inspector intentionally refuses overwrite.
@@ -170,8 +170,8 @@ All processor/classpath/[Maven] inputs, including `@zip`, must match the **offic
 
 ```powershell
 git fetch origin; git switch feat/tl-03-forge-runtime; git pull --ff-only origin feat/tl-03-forge-runtime
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\tl-loader\scripts\inspect-forge-1165.ps1 -Installer 'C:\Users\admin\Downloads\forge-1.16.5-36.2.29-installer.jar' -MetadataDir "$PWD\forge-36229-metadata-new" -ReportPath "$PWD\forge-36229-inspection-new.json"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\tl-loader\scripts\extract-forge-binpatch.ps1 -Installer 'C:\Users\admin\Downloads\forge-1.16.5-36.2.29-installer.jar' -DestinationDirectory "$PWD\forge-36229-binpatch-new"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\tl-loader\scripts\inspect-forge-1165.ps1 -Installer 'C:\Users\example\Downloads\forge-1.16.5-36.2.29-installer.jar' -MetadataDir "$PWD\forge-36229-metadata-new" -ReportPath "$PWD\forge-36229-inspection-new.json"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\tl-loader\scripts\extract-forge-binpatch.ps1 -Installer 'C:\Users\example\Downloads\forge-1.16.5-36.2.29-installer.jar' -DestinationDirectory "$PWD\forge-36229-binpatch-new"
 ```
 
 Use fresh destination names on repeat runs. The `ExecutionPolicy Bypass` is **process-scoped** and applies only to reviewed repository scripts. The extracted material is never sent to a Java process by these commands. No existing world/profile is read or changed by the inspection/extraction scripts.
@@ -190,19 +190,19 @@ The typed `loader_runtime::installation_handoff` combines `LoaderRuntimeVerifica
 
 ```powershell
 git fetch origin; git switch feat/tl-03-forge-runtime; git pull --ff-only origin feat/tl-03-forge-runtime
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\tl-loader\scripts\inspect-forge-1165.ps1 -Installer 'C:\Users\admin\Downloads\forge-1.16.5-36.2.29-installer.jar' -MetadataDir "$PWD\forge-36229-metadata-final" -ReportPath "$PWD\forge-36229-inspection-final.json"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\tl-loader\scripts\inspect-forge-1165.ps1 -Installer 'C:\Users\example\Downloads\forge-1.16.5-36.2.29-installer.jar' -MetadataDir "$PWD\forge-36229-metadata-final" -ReportPath "$PWD\forge-36229-inspection-final.json"
 ```
 
 **Step 2 — BINPATCH provenance, extraction only:**
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\tl-loader\scripts\extract-forge-binpatch.ps1 -Installer 'C:\Users\admin\Downloads\forge-1.16.5-36.2.29-installer.jar' -DestinationDirectory "$PWD\forge-36229-binpatch-final"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\tl-loader\scripts\extract-forge-binpatch.ps1 -Installer 'C:\Users\example\Downloads\forge-1.16.5-36.2.29-installer.jar' -DestinationDirectory "$PWD\forge-36229-binpatch-final"
 ```
 
 **Step 3 — independently verify all reports/hashes, without extraction or Java:**
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\tl-loader\scripts\verify-forge-evidence.ps1 -Installer 'C:\Users\admin\Downloads\forge-1.16.5-36.2.29-installer.jar' -InspectionReport "$PWD\forge-36229-inspection-final.json" -MetadataDirectory "$PWD\forge-36229-metadata-final" -BinpatchDirectory "$PWD\forge-36229-binpatch-final"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\tl-loader\scripts\verify-forge-evidence.ps1 -Installer 'C:\Users\example\Downloads\forge-1.16.5-36.2.29-installer.jar' -InspectionReport "$PWD\forge-36229-inspection-final.json" -MetadataDirectory "$PWD\forge-36229-metadata-final" -BinpatchDirectory "$PWD\forge-36229-binpatch-final"
 ```
 
 **Optional, only if Control has independently obtained the actual official SpecialSource 1.8.5 JAR:** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\tl-loader\scripts\verify-specialsource.ps1 -Jar '<approved-path-to-SpecialSource-1.8.5.jar>'`. It SHA-1-checks official `c670c493c436a885c872fa4810bc698628b95922` before reading `META-INF/MANIFEST.MF` and requires `net.md_5.specialsource.SpecialSource` plus the matching class entry. Until actually run against the real JAR on Control, **Main-Class remains NOT_VERIFIED from executable bytes**.

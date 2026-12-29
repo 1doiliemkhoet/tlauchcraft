@@ -1,7 +1,7 @@
 name: Inspect verified Forge installer metadata
 on:
   pull_request:
-    branches: [integration/p0-playable-single-run]
+    branches: [develop]
     paths:
       - '.github/workflows/forge-metadata-audit.yml'
       - 'crates/tl-pack/src/forge_official.rs'
@@ -11,17 +11,16 @@ permissions:
   contents: read
 concurrency:
   group: forge-metadata-audit-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 jobs:
   compare:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Download pinned official Forge installer and compare both metadata documents
-        shell: bash
+        shell: python
         run: |
-          python - <<'PY'
           import hashlib, io, json, pathlib, urllib.request, zipfile
           base = "net/minecraftforge/forge/1.16.5-36.2.29/forge-1.16.5-36.2.29-installer.jar"
           sources = [
@@ -75,4 +74,3 @@ jobs:
               for row in changes[:20]: print("DIFFERENCE", json.dumps(row, ensure_ascii=False))
               assert not changes, f"Downloaded SHA1-verified Forge {name} does not match complete committed fixture"
               print("PINNED_METADATA_VERIFIED", name)
-          PY

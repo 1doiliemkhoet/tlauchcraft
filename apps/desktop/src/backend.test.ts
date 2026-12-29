@@ -41,11 +41,11 @@ describe('folder-only installed CurseForge import', () => {
     mockedInvoke.mockResolvedValue({id: 'forged-instance', state: 'ready'});
     await operations.importInstalledFolder(
       withFeature('pack_inspection'),
-      'C:/Users/admin/curseforge/minecraft/Instances/Rustic Waters II',
+      'C:/Users/example/curseforge/minecraft/Instances/Rustic Waters II',
       'local-folder-123456', 'offline-id', 'C:/Java8/bin/java.exe', true
     );
     expect(mockedInvoke).toHaveBeenCalledWith('pack_import_installed_folder', {
-      installedProfilePath: 'C:/Users/admin/curseforge/minecraft/Instances/Rustic Waters II',
+      installedProfilePath: 'C:/Users/example/curseforge/minecraft/Instances/Rustic Waters II',
       operationId: 'local-folder-123456',
       profileId: 'offline-id',
       javaPath: 'C:/Java8/bin/java.exe',
