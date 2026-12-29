@@ -143,7 +143,6 @@ pub fn run_approved_processors(
     report
 }
 
-
 /// Origin of an opaque verified processor result. Cache restoration is not
 /// represented as a fresh Java execution in audit/receipt consumers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,8 +165,7 @@ pub struct ForgeProcessorCacheKey {
 
 /// SHA-1 of the canonical, key-sorted official Forge 1.20.1 client processor
 /// graph from the audited 47.4.10 installer, with Forge patch version normalized.
-pub const FORGE_1201_CLIENT_PROCESSOR_GRAPH_SHA1: &str =
-    "999855b7e3093ca5dbf841d2ff77e1db3af1cf32";
+pub const FORGE_1201_CLIENT_PROCESSOR_GRAPH_SHA1: &str = "999855b7e3093ca5dbf841d2ff77e1db3af1cf32";
 
 /// Opaque in-process evidence from the approved processor runner only.
 /// A deserialized ProcessorRunReport (including successful-looking JSON) is
@@ -285,9 +283,12 @@ impl VerifiedProcessorExecution {
             return Err(LoaderError::NeedsInstallerExecution);
         }
         report.outcome = ProcessorOutcome::Verified;
-        Ok(Self { request, report, provenance: ProcessorExecutionProvenance::FreshProcessorExecution })
+        Ok(Self {
+            request,
+            report,
+            provenance: ProcessorExecutionProvenance::FreshProcessorExecution,
+        })
     }
-
 
     /// Reconstitute opaque verified evidence from an immutable Forge 1.20.1
     /// cache. No Java process is launched. Every declared output JAR is
@@ -298,15 +299,15 @@ impl VerifiedProcessorExecution {
         cache_root: &Path,
         key: &ForgeProcessorCacheKey,
     ) -> Result<Self, LoaderError> {
-        let release = crate::forge_family::reviewed_forge_release(
-            &key.mc_version,
-            &key.forge_version,
-        )?;
+        let release =
+            crate::forge_family::reviewed_forge_release(&key.mc_version, &key.forge_version)?;
         if key.mc_version != "1.20.1"
             || key.java_major != release.java_major()
             || key.platform != "windows-x86_64"
             || !cfg!(all(windows, target_arch = "x86_64"))
-            || !key.installer_sha1.eq_ignore_ascii_case(release.installer_sha1)
+            || !key
+                .installer_sha1
+                .eq_ignore_ascii_case(release.installer_sha1)
             || key.processor_graph_digest != FORGE_1201_CLIENT_PROCESSOR_GRAPH_SHA1
         {
             return Err(LoaderError::InvalidMetadata(
@@ -334,8 +335,14 @@ impl VerifiedProcessorExecution {
             ));
         }
         let expected_jars = [
-            ("generated/client-slim.jar", crate::forge_family::FORGE_1201_47410_SLIM_SHA1),
-            ("generated/client-extra.jar", crate::forge_family::FORGE_1201_47410_EXTRA_SHA1),
+            (
+                "generated/client-slim.jar",
+                crate::forge_family::FORGE_1201_47410_SLIM_SHA1,
+            ),
+            (
+                "generated/client-extra.jar",
+                crate::forge_family::FORGE_1201_47410_EXTRA_SHA1,
+            ),
             ("generated/client-patched.jar", release.patched_sha1),
         ];
         restore_verified_processor_execution_from_cache_with_pins(
@@ -360,7 +367,6 @@ impl VerifiedProcessorExecution {
     }
 }
 
-
 fn restore_verified_processor_execution_from_cache_with_pins(
     request: &ProcessorRunRequest,
     cache_root: &Path,
@@ -378,7 +384,10 @@ fn restore_verified_processor_execution_from_cache_with_pins(
     reject_symlink_ancestors(cache_root)?;
     let metadata = fs::symlink_metadata(cache_root)
         .map_err(|e| LoaderError::InvalidMetadata(format!("cache root inspection: {e}")))?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() || is_windows_reparse_point(&metadata) {
+    if !metadata.is_dir()
+        || metadata.file_type().is_symlink()
+        || is_windows_reparse_point(&metadata)
+    {
         return Err(LoaderError::InvalidMetadata(
             "Forge cache root is not a regular directory".into(),
         ));
@@ -399,7 +408,9 @@ fn restore_verified_processor_execution_from_cache_with_pins(
         }
     }
     if expected_jars.iter().any(|(path, sha1)| {
-        declared.get(path).is_none_or(|actual| !actual.eq_ignore_ascii_case(sha1))
+        declared
+            .get(path)
+            .is_none_or(|actual| !actual.eq_ignore_ascii_case(sha1))
     }) || declared.iter().any(|(path, _)| {
         path.to_ascii_lowercase().ends_with(".jar")
             && !expected_jars.iter().any(|(pinned, _)| pinned == path)
@@ -418,9 +429,13 @@ fn restore_verified_processor_execution_from_cache_with_pins(
             let path = cache_root.join(relative);
             reject_protected_storage_path(&path)?;
             reject_symlink_ancestors(&path)?;
-            let metadata = fs::symlink_metadata(&path)
-                .map_err(|e| LoaderError::InvalidMetadata(format!("cached output missing {relative}: {e}")))?;
-            if !metadata.is_file() || metadata.file_type().is_symlink() || is_windows_reparse_point(&metadata) {
+            let metadata = fs::symlink_metadata(&path).map_err(|e| {
+                LoaderError::InvalidMetadata(format!("cached output missing {relative}: {e}"))
+            })?;
+            if !metadata.is_file()
+                || metadata.file_type().is_symlink()
+                || is_windows_reparse_point(&metadata)
+            {
                 return Err(LoaderError::InvalidMetadata(format!(
                     "cached output is not a regular non-reparse file: {relative}"
                 )));
@@ -1354,8 +1369,10 @@ mod tests {
             "net.minecraftforge:ForgeAutoRenamingTool:0.1.22:all",
             "net.minecraftforge:binarypatcher:1.1.1",
         ];
-        let processors = coordinates.iter().enumerate().map(|(index, coordinate)| {
-            ApprovedProcessor {
+        let processors = coordinates
+            .iter()
+            .enumerate()
+            .map(|(index, coordinate)| ApprovedProcessor {
                 executable: VerifiedProcessorJar {
                     coordinate: (*coordinate).into(),
                     path: root.join(format!("processor-{index}.jar")),
@@ -1365,17 +1382,21 @@ mod tests {
                 classpath: vec![],
                 main_class: "fixture.Main".into(),
                 arguments: vec![],
-                outputs: pins.iter().filter(|(path, _)| {
-                    (*path == "generated/client-slim.jar" && index == 3)
-                        || (*path == "generated/client-extra.jar" && index == 3)
-                        || (*path == "generated/client-patched.jar" && index == 5)
-                }).map(|(path, sha1)| ExpectedOutput {
-                    relative_path: (*path).into(),
-                    sha1: (*sha1).into(),
-                }).collect(),
+                outputs: pins
+                    .iter()
+                    .filter(|(path, _)| {
+                        (*path == "generated/client-slim.jar" && index == 3)
+                            || (*path == "generated/client-extra.jar" && index == 3)
+                            || (*path == "generated/client-patched.jar" && index == 5)
+                    })
+                    .map(|(path, sha1)| ExpectedOutput {
+                        relative_path: (*path).into(),
+                        sha1: (*sha1).into(),
+                    })
+                    .collect(),
                 intermediate_outputs: vec![],
-            }
-        }).collect();
+            })
+            .collect();
         ProcessorRunRequest {
             minecraft_version: "1.20.1".into(),
             java: root.join("java.exe"),
@@ -1394,25 +1415,38 @@ mod tests {
         let contents = [
             ("generated/client-slim.jar", b"slim fixture".as_slice()),
             ("generated/client-extra.jar", b"extra fixture".as_slice()),
-            ("generated/client-patched.jar", b"patched fixture".as_slice()),
+            (
+                "generated/client-patched.jar",
+                b"patched fixture".as_slice(),
+            ),
         ];
-        let pins: Vec<(&str, String)> = contents.iter().map(|(path, bytes)| {
-            ((*path), format!("{:x}", Sha1::digest(bytes)))
-        }).collect();
+        let pins: Vec<(&str, String)> = contents
+            .iter()
+            .map(|(path, bytes)| ((*path), format!("{:x}", Sha1::digest(bytes))))
+            .collect();
         for (path, bytes) in contents {
             fs::write(root.join(path), bytes).unwrap();
         }
         let pin_refs: Vec<(&str, &str)> = pins.iter().map(|(p, h)| (*p, h.as_str())).collect();
         let request = cache_test_request(&root, &pin_refs);
-        let restored = restore_verified_processor_execution_from_cache_with_pins(
-            &request, &root, &pin_refs
-        ).unwrap();
-        assert_eq!(restored.provenance(), ProcessorExecutionProvenance::VerifiedCacheRestore);
-        let receipt = crate::loader_runtime::verification_from_execution(
-            crate::LoaderKind::Forge, "1.20.1", "47.4.10",
-            restored.request(), restored.report()
+        let restored =
+            restore_verified_processor_execution_from_cache_with_pins(&request, &root, &pin_refs)
+                .unwrap();
+        assert_eq!(
+            restored.provenance(),
+            ProcessorExecutionProvenance::VerifiedCacheRestore
         );
-        assert_eq!(receipt.state, crate::loader_runtime::RuntimeState::ProcessorsVerified);
+        let receipt = crate::loader_runtime::verification_from_execution(
+            crate::LoaderKind::Forge,
+            "1.20.1",
+            "47.4.10",
+            restored.request(),
+            restored.report(),
+        );
+        assert_eq!(
+            receipt.state,
+            crate::loader_runtime::RuntimeState::ProcessorsVerified
+        );
         assert!(!receipt.instance_ready);
         fs::remove_dir_all(root).unwrap();
     }
@@ -1437,9 +1471,10 @@ mod tests {
         fs::write(root.join("generated/client-extra.jar"), b"extra fixture!").unwrap();
         let pin_refs: Vec<(&str, &str)> = pins.iter().map(|(p, h)| (*p, h.as_str())).collect();
         let request = cache_test_request(&root, &pin_refs);
-        let error = restore_verified_processor_execution_from_cache_with_pins(
-            &request, &root, &pin_refs
-        ).err().unwrap();
+        let error =
+            restore_verified_processor_execution_from_cache_with_pins(&request, &root, &pin_refs)
+                .err()
+                .unwrap();
         assert!(error.to_string().contains("client-extra.jar"));
         fs::remove_dir_all(root).unwrap();
     }
@@ -1450,16 +1485,28 @@ mod tests {
         let root = scratch();
         fs::create_dir(&root).unwrap();
         let pins = [
-            ("generated/client-slim.jar", "0000000000000000000000000000000000000000"),
-            ("generated/client-extra.jar", "0000000000000000000000000000000000000000"),
-            ("generated/client-patched.jar", "0000000000000000000000000000000000000000"),
+            (
+                "generated/client-slim.jar",
+                "0000000000000000000000000000000000000000",
+            ),
+            (
+                "generated/client-extra.jar",
+                "0000000000000000000000000000000000000000",
+            ),
+            (
+                "generated/client-patched.jar",
+                "0000000000000000000000000000000000000000",
+            ),
         ];
         let request = cache_test_request(&root, &pins);
         let mut key = cache_test_key("47.4.10");
         key.installer_sha1 = "0000000000000000000000000000000000000000".into();
-        assert!(VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
-            &request, &root, &key
-        ).is_err());
+        assert!(
+            VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
+                &request, &root, &key
+            )
+            .is_err()
+        );
         key = cache_test_key("47.4.10");
         key.forge_version = "47.4.9".into();
         assert!(VerifiedProcessorExecution::restore_verified_processor_execution_from_cache(
@@ -1486,8 +1533,15 @@ mod tests {
         let junction = root.join("cache-junction");
         fs::create_dir_all(target.join("generated")).unwrap();
         let status = std::process::Command::new("cmd.exe")
-            .args(["/C", "mklink", "/J", junction.to_str().unwrap(), target.to_str().unwrap()])
-            .status().unwrap();
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                junction.to_str().unwrap(),
+                target.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
         assert!(status.success());
         let pins = [
             ("generated/client-slim.jar", "0000000000000000000000000000000000000000"),
@@ -1506,28 +1560,43 @@ mod tests {
         fs::create_dir(&output_cache).unwrap();
         let output_link = output_cache.join("generated");
         let status = std::process::Command::new("cmd.exe")
-            .args(["/C", "mklink", "/J", output_link.to_str().unwrap(), output_target.to_str().unwrap()])
-            .status().unwrap();
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                output_link.to_str().unwrap(),
+                output_target.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
         assert!(status.success());
         let output_request = cache_test_request(&output_cache, &pins);
         assert!(restore_verified_processor_execution_from_cache_with_pins(
-            &output_request, &output_cache, &pins
-        ).is_err());
+            &output_request,
+            &output_cache,
+            &pins
+        )
+        .is_err());
 
         let protected_worlds = root.join("worlds").join("forge-cache");
         let protected_profiles = root.join("profiles").join("forge-cache");
         fs::create_dir_all(&protected_worlds).unwrap();
         fs::create_dir_all(&protected_profiles).unwrap();
         assert!(restore_verified_processor_execution_from_cache_with_pins(
-            &request, &protected_worlds, &pins
-        ).is_err());
+            &request,
+            &protected_worlds,
+            &pins
+        )
+        .is_err());
         assert!(restore_verified_processor_execution_from_cache_with_pins(
-            &request, &protected_profiles, &pins
-        ).is_err());
+            &request,
+            &protected_profiles,
+            &pins
+        )
+        .is_err());
 
         fs::remove_dir(&output_link).unwrap();
         fs::remove_dir(&junction).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
-
 }
