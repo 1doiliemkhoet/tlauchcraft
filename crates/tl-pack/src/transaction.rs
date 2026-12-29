@@ -237,13 +237,14 @@ pub fn stage_transaction(
     let outcome = stage_curseforge_downloads(archive, metadata, resolved, &stage, cancel);
     let mut installed = Vec::new();
     let mut blocked = Vec::new();
+    let mut blocked_mods = Vec::new();
     let mut failures = Vec::new();
     match outcome {
         Ok(StageReport {
             status,
             installed: done,
             blocked: unavailable,
-            blocked_mods: blocked_details,
+            blocked_mods: details,
             failures: errors,
             ..
         }) => {
@@ -254,6 +255,7 @@ pub fn stage_transaction(
             };
             installed = done;
             blocked = unavailable;
+            blocked_mods = details;
             failures = errors;
         }
         Err(_) => {
@@ -271,7 +273,7 @@ pub fn stage_transaction(
         staging_path: stage,
         installed,
         blocked,
-        blocked_mods: blocked_details,
+        blocked_mods,
         failures,
         ready: false,
     })
