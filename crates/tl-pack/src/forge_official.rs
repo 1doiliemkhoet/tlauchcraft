@@ -1,6 +1,6 @@
 //! Version-specific audited Forge installer acquisition and approved host runner.
-//! This supports the initial pinned 1.16.5/36.2.29 adapter only. Future loaders
-//! must supply their own published version/checksum policy, not reuse this pin.
+//! Supports reviewed Forge 1.16.5 and 1.20.1 release adapters with independent
+//! metadata pins. Processor output caching is limited to Forge 1.20.1-47.4.10.
 use crate::forge_publish::ApprovedForgePublishInputs;
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
@@ -659,7 +659,7 @@ pub fn prepare_official_windows_1165_with_metrics(
         let key_bytes = serde_json::to_vec(&cache_key).map_err(|e| e.to_string())?;
         let key_digest = hex::encode(Sha256::digest(&key_bytes));
         let cache_root = data_dir.join("cache").join("forge-processor").join(key_digest);
-        let (execution, disposition) = VerifiedProcessorExecution::run_official_windows_1165_with_cache(
+        let (execution, disposition) = VerifiedProcessorExecution::run_official_windows_with_cache(
             &selection,
             &installer,
             &profile_json,
