@@ -797,6 +797,7 @@ fn main() {
             server_ops::server_import_pack,
             server_ops::server_get_details,
             server_ops::server_get_status,
+            server_ops::server_reset_crash,
             server_ops::server_start,
             server_ops::server_stop,
             server_ops::server_send_command,
