@@ -734,7 +734,7 @@ fn reject_protected_storage_path(path: &Path) -> Result<(), LoaderError> {
     // Windows backslash path is one opaque component. Treat both separators
     // uniformly and fail closed on dot-segment aliases and Win32 trailing-dot
     // or trailing-space aliases.
-    let raw = path.as_os_str().to_string_lossy().replace('\\\\', "/");
+    let raw = path.as_os_str().to_string_lossy().replace('\\', "/");
     if raw.split('/').any(|component| {
         let component = component.trim_end_matches(|ch| ch == '.' || ch == ' ');
         component.eq_ignore_ascii_case("worlds") || component.eq_ignore_ascii_case("profiles")
@@ -867,9 +867,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn stage_and_maven_roots_reject_worlds_profiles_and_backslash_aliases() {
-        let stage_worlds = PathBuf::from(r"C:\\Users\\tester\\worlds\\forge-execution\\stage");
+        let stage_worlds = PathBuf::from(r"C:\Users\tester\worlds\forge-execution\stage");
         let maven_profiles = PathBuf::from(r"C:/Users/tester/profiles/.minecraft/libraries");
-        let mixed_separator_alias = PathBuf::from(r"C:\\Users/tester\\cache\\..\\profiles\\maven");
+        let mixed_separator_alias = PathBuf::from(r"C:\Users\tester\cache\..\profiles\maven");
         let trailing_dot_alias = PathBuf::from(r"C:/Users/tester/worlds./libraries");
         for protected in [
             stage_worlds,
