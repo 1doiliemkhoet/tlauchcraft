@@ -261,4 +261,31 @@ mod tests {
         token.store(true, Ordering::SeqCst);
         assert!(bounded_read(Cursor::new(b"123"), 3, &token).is_err());
     }
+    #[test]
+    fn forge_1201_skin_candidate_is_independent_of_forge_patch_pin() {
+        let candidate = candidate("1.20.1", "forge").unwrap();
+        assert_eq!(candidate.filename, "CustomSkinLoader_ForgeV2-14.26.1.jar");
+        for forge_version in ["47.4.0", "47.4.10"] {
+            let pack = crate::PackMetadata {
+                name: "DeceasedCraft compatibility fixture".into(),
+                source: crate::PackSource::CurseforgeZip,
+                game_version: "1.20.1".into(),
+                loader: crate::Loader {
+                    kind: "forge".into(),
+                    version: Some(forge_version.into()),
+                },
+                archive_sha256: "a".repeat(64),
+                archive_entries: 1,
+                uncompressed_bytes: 1,
+                files: Vec::new(),
+                overrides: Vec::new(),
+                warnings: Vec::new(),
+            };
+            assert_eq!(pack.loader.version.as_deref(), Some(forge_version));
+            assert!(pinned_override(
+                &candidate.relative_path(),
+                candidate.sha256
+            ));
+        }
+    }
 }

@@ -28,6 +28,8 @@ pub enum FileAvailability {
     Available,
     NeedsManualDownload,
     PermissionDenied,
+    /// The file metadata endpoint itself returned HTTP 403; no blind JAR import.
+    MetadataDenied403,
     NotFound,
     InvalidMetadata,
     NetworkFailure,
@@ -41,6 +43,9 @@ pub struct CurseForgeFile {
     pub file_name: Option<String>,
     /// Only officially returned HTTPS URLs. Never synthesize forgecdn URLs.
     pub download_url: Option<String>,
+    /// Official CurseForge project page; distinct from a direct CDN download URL.
+    #[serde(default)]
+    pub project_page_url: Option<String>,
     pub sha1: Option<String>,
     pub expected_size: Option<u64>,
     pub availability: FileAvailability,
@@ -48,6 +53,23 @@ pub struct CurseForgeFile {
     /// Relation metadata supplied by the official API. No inferred file IDs.
     #[serde(default)]
     pub dependencies: Vec<CurseForgeDependency>,
+}
+
+impl CurseForgeFile {
+    /// Manual import is permitted only with exact identity and trusted provider metadata.
+    pub fn allows_manual_import(&self) -> bool {
+        self.availability == FileAvailability::NeedsManualDownload
+            && self.project_id > 0
+            && self.file_id > 0
+            && self.file_name.as_deref().is_some_and(safe_mod_file_name)
+            && self
+                .expected_size
+                .is_some_and(|size| size > 0 && size <= MAX_FILE_BYTES)
+            && self
+                .sha1
+                .as_deref()
+                .is_some_and(|hash| hash.len() == 40 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -110,6 +132,50 @@ struct ApiHash {
 #[derive(Debug, Deserialize)]
 struct UrlEnvelope {
     data: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+struct ModEnvelope {
+    data: ApiMod,
+}
+#[derive(Debug, Deserialize)]
+struct ApiMod {
+    links: Option<ApiModLinks>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiModLinks {
+    website_url: Option<String>,
+}
+
+/// Only retain an official CurseForge project page, never an arbitrary URL.
+pub fn approved_project_page_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed.host_str() == Some("www.curseforge.com")
+        && parsed.port().is_none()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.fragment().is_none()
+}
+
+/// This lookup is display metadata only; it never authorizes a binary.
+fn resolve_project_page_url(
+    api: &impl CurseForgeApi,
+    key: &str,
+    project_id: u64,
+) -> Option<String> {
+    let (status, body) = api.get(&format!("/mods/{project_id}"), key).ok()?;
+    if status != 200 {
+        return None;
+    }
+    let envelope: ModEnvelope = serde_json::from_str(&body).ok()?;
+    envelope
+        .data
+        .links?
+        .website_url
+        .filter(|url| approved_project_page_url(url))
 }
 
 /// Fetches only the fixed CurseForge API origin. Implementations must not
@@ -209,6 +275,7 @@ fn make_blocked(
         required,
         file_name: None,
         download_url: None,
+        project_page_url: None,
         sha1: None,
         expected_size: None,
         availability,
@@ -238,13 +305,24 @@ fn resolve_one(
             )
         }
     };
-    if status == 401 || status == 403 {
+    if status == 403 {
+        let mut blocked = make_blocked(
+            project_id,
+            file_id,
+            required,
+            FileAvailability::MetadataDenied403,
+            "HTTP 403: file metadata denied; manual JAR import is forbidden",
+        );
+        blocked.project_page_url = resolve_project_page_url(api, key, project_id);
+        return blocked;
+    }
+    if status == 401 {
         return make_blocked(
             project_id,
             file_id,
             required,
             FileAvailability::PermissionDenied,
-            "API authorization denied",
+            "API authorization denied (HTTP 401)",
         );
     }
     if status == 404 {
@@ -325,17 +403,28 @@ fn resolve_one(
             }
         }
     }
-    let availability = if url.is_some() && sha1.is_some() {
+    let trusted_manual_metadata = sha1.is_some()
+        && data.file_length > 0
+        && data.file_length <= MAX_FILE_BYTES
+        && safe_mod_file_name(&data.file_name);
+    let availability = if url.is_some() && trusted_manual_metadata {
         FileAvailability::Available
-    } else {
+    } else if url.is_none() && trusted_manual_metadata {
         FileAvailability::NeedsManualDownload
-    };
-    let reason = if url.is_none() {
-        "No permitted download URL; authorized manual download required"
-    } else if sha1.is_none() {
-        "No trusted SHA-1 provided; authorized manual verification required"
     } else {
-        "Approved URL and trusted SHA-1 resolved"
+        FileAvailability::InvalidMetadata
+    };
+    let reason = match &availability {
+        FileAvailability::Available => "Approved URL and trusted SHA-1/size resolved",
+        FileAvailability::NeedsManualDownload => {
+            "Direct download unavailable; manual import allowed after SHA-1/size verification"
+        }
+        _ => "Trusted SHA-1/size or approved metadata missing; manual import forbidden",
+    };
+    let project_page_url = if availability == FileAvailability::Available {
+        None
+    } else {
+        resolve_project_page_url(api, key, project_id)
     };
     CurseForgeFile {
         project_id,
@@ -343,6 +432,7 @@ fn resolve_one(
         required,
         file_name: Some(data.file_name),
         download_url: url,
+        project_page_url,
         sha1,
         expected_size: Some(data.file_length),
         availability,
@@ -471,6 +561,9 @@ mod tests {
     }
     impl CurseForgeApi for MockApi {
         fn get(&self, path: &str, _key: &str) -> Result<(u16, String), ResolveError> {
+            if path == "/mods/100" {
+                return Ok((200, r#"{"data":{"links":{"websiteUrl":"https://www.curseforge.com/minecraft/mc-mods/sample"}}}"#.into()));
+            }
             if path.ends_with("download-url") {
                 Ok((200, self.fallback.into()))
             } else {
@@ -532,8 +625,9 @@ mod tests {
         assert_eq!(result.needs_action_count, 1);
         assert_eq!(
             result.files[0].availability,
-            FileAvailability::NeedsManualDownload
+            FileAvailability::InvalidMetadata
         );
+        assert!(!result.files[0].allows_manual_import());
         assert!(!result.ready);
     }
     #[test]
@@ -571,8 +665,9 @@ mod tests {
         let report = resolve_curseforge_files(&metadata(), &api, "fake-key").unwrap();
         assert_eq!(
             report.files[0].availability,
-            FileAvailability::NeedsManualDownload
+            FileAvailability::InvalidMetadata
         );
+        assert!(!report.files[0].allows_manual_import());
         assert_eq!(report.needs_action_count, 1);
         assert!(!report.ready);
     }
@@ -655,22 +750,23 @@ mod tests {
                 if matches!(offset, 196 | 197) {
                     return Ok((403, "denied".into()));
                 }
-                let hashes = if offset == 198 {
-                    serde_json::json!([])
-                } else {
-                    serde_json::json!([{
-                        "algo": 1,
-                        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                    }])
-                };
+                let hashes = serde_json::json!([{
+                    "algo": 1,
+                    "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }]);
                 let version = if offset == 199 { "1.20.1" } else { "1.16.5" };
+                let download_url = if offset == 198 {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::json!("https://edge.forgecdn.net/files/1/2/fixture.jar")
+                };
                 let body = serde_json::json!({
                     "data": {
                         "modId": project, "id": file,
                         "fileName": format!("fixture-{project}.jar"),
                         "fileLength": 1024,
                         "gameVersions": [version, "Forge"],
-                        "downloadUrl": "https://edge.forgecdn.net/files/1/2/fixture.jar",
+                        "downloadUrl": download_url,
                         "hashes": hashes,
                         "dependencies": []
                     }
@@ -703,7 +799,7 @@ mod tests {
             result
                 .files
                 .iter()
-                .filter(|f| f.availability == FileAvailability::PermissionDenied)
+                .filter(|f| f.availability == FileAvailability::MetadataDenied403)
                 .count(),
             2
         );
@@ -730,9 +826,9 @@ mod tests {
     }
 
     #[test]
-    fn permission_denied_is_explicit() {
+    fn unauthorized_api_key_is_explicit() {
         let api = MockApi {
-            file_status: 403,
+            file_status: 401,
             body: "denied",
             fallback: "",
         };
@@ -741,5 +837,56 @@ mod tests {
             result.files[0].availability,
             FileAvailability::PermissionDenied
         );
+    }
+    #[test]
+    fn metadata_403_is_distinct_and_fail_closed_but_keeps_project_page() {
+        let api = MockApi {
+            file_status: 403,
+            body: "",
+            fallback: "",
+        };
+        let report = resolve_curseforge_files(&metadata(), &api, "test-key").unwrap();
+        let file = &report.files[0];
+        assert_eq!((file.project_id, file.file_id), (100, 200));
+        assert_eq!(file.availability, FileAvailability::MetadataDenied403);
+        assert_eq!(
+            file.project_page_url.as_deref(),
+            Some("https://www.curseforge.com/minecraft/mc-mods/sample")
+        );
+        assert!(file.file_name.is_none());
+        assert!(file.download_url.is_none());
+        assert!(file.sha1.is_none());
+        assert!(file.expected_size.is_none());
+        assert!(!file.allows_manual_import());
+    }
+
+    #[test]
+    fn needs_manual_download_requires_authoritative_sha1_size_and_filename() {
+        let api = MockApi {
+            file_status: 200,
+            body: r#"{"data":{"id":200,"modId":100,"fileName":"actual.jar","fileLength":100,"gameVersions":["1.16.5"],"downloadUrl":null,"hashes":[{"value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","algo":1}]}}"#,
+            fallback: r#"{"data":null}"#,
+        };
+        let report = resolve_curseforge_files(&metadata(), &api, "test-key").unwrap();
+        let file = &report.files[0];
+        assert_eq!(file.availability, FileAvailability::NeedsManualDownload);
+        assert!(file.allows_manual_import());
+        assert_eq!(file.file_name.as_deref(), Some("actual.jar"));
+        assert_eq!(file.expected_size, Some(100));
+    }
+
+    #[test]
+    fn missing_sha1_is_not_misclassified_as_manual_download() {
+        let api = MockApi {
+            file_status: 200,
+            body: r#"{"data":{"id":200,"modId":100,"fileName":"actual.jar","fileLength":100,"gameVersions":["1.16.5"],"downloadUrl":null,"hashes":[]}}"#,
+            fallback: r#"{"data":null}"#,
+        };
+        let report = resolve_curseforge_files(&metadata(), &api, "test-key").unwrap();
+        assert_eq!(
+            report.files[0].availability,
+            FileAvailability::InvalidMetadata
+        );
+        assert!(!report.files[0].allows_manual_import());
     }
 }

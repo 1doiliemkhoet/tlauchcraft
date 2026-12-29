@@ -276,6 +276,7 @@ mod tests {
                 required: true,
                 file_name: Some("official.jar".into()),
                 download_url: None,
+                project_page_url: None,
                 sha1: Some(format!("{:x}", Sha1::digest(bytes))),
                 expected_size: Some(bytes.len() as u64),
                 availability: FileAvailability::NeedsManualDownload,
@@ -329,5 +330,32 @@ mod tests {
         let receipt = audit_curseforge_staging(&stage, &pack, &api).unwrap();
         assert!(!receipt.complete_mod_inventory);
         assert!(receipt.failures.iter().any(|v| v.contains("unknown")));
+    }
+    #[test]
+    fn metadata_denied_403_and_blind_jar_never_complete_publish_inventory() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().canonicalize().unwrap().join("denied.staging");
+        fs::create_dir_all(stage.join("mods")).unwrap();
+        fs::write(stage.join("mods/blind.jar"), b"unverifiable jar").unwrap();
+
+        let (pack, mut resolved) = fixture(b"expected bytes");
+        let denied = &mut resolved.files[0];
+        denied.file_name = None;
+        denied.download_url = None;
+        denied.project_page_url =
+            Some("https://www.curseforge.com/minecraft/mc-mods/sample".into());
+        denied.sha1 = None;
+        denied.expected_size = None;
+        denied.availability = FileAvailability::MetadataDenied403;
+
+        let receipt = audit_curseforge_staging(&stage, &pack, &resolved).unwrap();
+        assert!(!receipt.complete_mod_inventory);
+        assert!(!receipt.blocked_required.is_empty());
+        assert!(receipt
+            .failures
+            .iter()
+            .any(|failure| failure.contains("unknown")));
+        assert!(!receipt.instance_ready);
+        assert!(!receipt.forge_runtime_verified);
     }
 }
