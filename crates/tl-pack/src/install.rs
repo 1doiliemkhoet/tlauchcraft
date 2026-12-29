@@ -34,10 +34,25 @@ pub struct InstalledMod {
     pub bytes: u64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlockedMod {
+    pub project_id: u64,
+    pub file_id: u64,
+    pub required: bool,
+    pub file_name: Option<String>,
+    pub download_url: Option<String>,
+    pub project_page_url: Option<String>,
+    pub availability: FileAvailability,
+    pub reason: String,
+    pub can_manual_import: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StageReport {
     pub status: InstallStatus,
     pub installed: Vec<InstalledMod>,
     pub blocked: Vec<String>,
+    #[serde(default)]
+    pub blocked_mods: Vec<BlockedMod>,
     pub failures: Vec<String>,
     pub staging_path: String,
     /// Always false until a trusted Minecraft+Forge installer and final validator exist.
@@ -250,6 +265,7 @@ pub fn stage_curseforge_downloads(
             status: InstallStatus::Cancelled,
             installed: Vec::new(),
             blocked: Vec::new(),
+            blocked_mods: Vec::new(),
             failures: Vec::new(),
             staging_path: new_staging.display().to_string(),
             ready: false,
@@ -302,6 +318,7 @@ pub fn stage_curseforge_downloads(
     let mods = new_staging.join("mods");
     fs::create_dir_all(&mods)?;
     let mut installed = Vec::new();
+    let mut blocked_mods = Vec::new();
     let mut blocked = resolved
         .dependency_actions
         .iter()
@@ -333,6 +350,7 @@ pub fn stage_curseforge_downloads(
                 status: InstallStatus::Cancelled,
                 installed,
                 blocked,
+                blocked_mods,
                 failures,
                 staging_path: new_staging.display().to_string(),
                 ready: false,
@@ -340,9 +358,25 @@ pub fn stage_curseforge_downloads(
         }
         if file.availability != FileAvailability::Available {
             blocked.push(format!(
-                "{}:{} {:?}: {}",
-                file.project_id, file.file_id, file.availability, file.reason
+                "{}:{} {:?} name={} project_page={} reason={}",
+                file.project_id,
+                file.file_id,
+                file.availability,
+                file.file_name.as_deref().unwrap_or("unknown"),
+                file.project_page_url.as_deref().unwrap_or("unavailable"),
+                file.reason
             ));
+            blocked_mods.push(BlockedMod {
+                project_id: file.project_id,
+                file_id: file.file_id,
+                required: file.required,
+                file_name: file.file_name.clone(),
+                download_url: file.download_url.clone(),
+                project_page_url: file.project_page_url.clone(),
+                availability: file.availability.clone(),
+                reason: file.reason.clone(),
+                can_manual_import: file.allows_manual_import(),
+            });
             continue;
         }
         match download_file(file, new_staging, cancelled) {
@@ -352,6 +386,7 @@ pub fn stage_curseforge_downloads(
                     status: InstallStatus::Cancelled,
                     installed,
                     blocked,
+                    blocked_mods,
                     failures,
                     staging_path: new_staging.display().to_string(),
                     ready: false,
@@ -368,10 +403,53 @@ pub fn stage_curseforge_downloads(
         },
         installed,
         blocked,
+        blocked_mods,
         failures,
         staging_path: new_staging.display().to_string(),
         ready: false,
     })
+}
+
+/// Record one already-verified local import against its exact blocked identity.
+/// This function is local-only and never calls the pack resolver.
+pub fn record_manual_import(report: &mut StageReport, imported: InstalledMod) -> Result<(), String> {
+    if report.ready {
+        return Err("cannot mutate a READY stage report".into());
+    }
+    if report.installed.iter().any(|item| {
+        item.project_id == imported.project_id && item.file_id == imported.file_id
+    }) {
+        return Err("manual import target is already installed".into());
+    }
+    let Some(index) = report.blocked_mods.iter().position(|item| {
+        item.project_id == imported.project_id
+            && item.file_id == imported.file_id
+            && item.can_manual_import
+            && item.availability == FileAvailability::NeedsManualDownload
+    }) else {
+        return Err("target pair is not an eligible blocked manual import".into());
+    };
+    let expected_path = format!(
+        "mods/{}",
+        report.blocked_mods[index].file_name.as_deref().ok_or("manual filename missing")?
+    );
+    if imported.relative_path != expected_path
+        || imported.bytes == 0
+        || imported.actual_sha256.len() != 64
+        || !imported.actual_sha256.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err("manual import receipt does not match blocked target".into());
+    }
+    report.blocked_mods.remove(index);
+    let prefix = format!("{}:{} ", imported.project_id, imported.file_id);
+    report.blocked.retain(|line| !line.starts_with(&prefix));
+    report.installed.push(imported);
+    report.status = if report.failures.is_empty() {
+        InstallStatus::NeedsAction
+    } else {
+        InstallStatus::Failed
+    };
+    Ok(())
 }
 
 #[cfg(test)]
@@ -478,6 +556,7 @@ mod tests {
             required: true,
             file_name: Some("fixture.jar".into()),
             download_url: Some("https://edge.forgecdn.net/files/100/200/fixture.jar".into()),
+            project_page_url: None,
             sha1: None,
             expected_size: Some(12),
             availability: FileAvailability::Available,
@@ -542,4 +621,81 @@ mod tests {
         )
         .is_err());
     }
+    #[test]
+    fn manual_import_updates_only_target_pair_in_large_stage_report() {
+        let mut report = StageReport {
+            status: InstallStatus::NeedsAction,
+            installed: Vec::new(),
+            blocked: Vec::new(),
+            blocked_mods: Vec::new(),
+            failures: Vec::new(),
+            staging_path: "fixture.staging".into(),
+            ready: false,
+        };
+        for index in 0..423u64 {
+            let item = BlockedMod {
+                project_id: 10_000 + index,
+                file_id: 20_000 + index,
+                required: true,
+                file_name: Some(format!("mod-{index}.jar")),
+                download_url: None,
+                project_page_url: Some(format!("https://www.curseforge.com/projects/{}", 10_000 + index)),
+                availability: FileAvailability::NeedsManualDownload,
+                reason: "restricted CDN".into(),
+                can_manual_import: true,
+            };
+            report.blocked.push(format!("{}:{} NeedsManualDownload", item.project_id, item.file_id));
+            report.blocked_mods.push(item);
+        }
+        let target = InstalledMod {
+            project_id: 10_123,
+            file_id: 20_123,
+            relative_path: "mods/mod-123.jar".into(),
+            actual_sha256: "a".repeat(64),
+            bytes: 123,
+        };
+        record_manual_import(&mut report, target.clone()).unwrap();
+        assert_eq!(report.installed.len(), 1);
+        assert_eq!(report.installed[0].project_id, target.project_id);
+        assert_eq!(report.blocked_mods.len(), 422);
+        assert_eq!(report.blocked.len(), 422);
+        assert!(!report.blocked.iter().any(|line| line.starts_with("10123:20123 ")));
+        assert!(report.blocked.iter().any(|line| line.starts_with("10122:20122 ")));
+        assert!(report.blocked.iter().any(|line| line.starts_with("10124:20124 ")));
+    }
+
+    #[test]
+    fn metadata_denied_403_cannot_be_cleared_by_manual_receipt() {
+        let mut report = StageReport {
+            status: InstallStatus::NeedsAction,
+            installed: Vec::new(),
+            blocked: vec!["100:200 MetadataDenied403".into()],
+            blocked_mods: vec![BlockedMod {
+                project_id: 100,
+                file_id: 200,
+                required: true,
+                file_name: None,
+                download_url: None,
+                project_page_url: None,
+                availability: FileAvailability::MetadataDenied403,
+                reason: "metadata denied".into(),
+                can_manual_import: false,
+            }],
+            failures: Vec::new(),
+            staging_path: "fixture.staging".into(),
+            ready: false,
+        };
+        let imported = InstalledMod {
+            project_id: 100,
+            file_id: 200,
+            relative_path: "mods/blind.jar".into(),
+            actual_sha256: "b".repeat(64),
+            bytes: 10,
+        };
+        assert!(record_manual_import(&mut report, imported).is_err());
+        assert!(report.installed.is_empty());
+        assert_eq!(report.blocked_mods.len(), 1);
+        assert_eq!(report.blocked.len(), 1);
+    }
+
 }

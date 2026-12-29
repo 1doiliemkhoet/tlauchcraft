@@ -3,7 +3,7 @@
 //! the authoritative CurseForge API supplied both size and SHA-1. No mirror,
 //! guessed URL, or unverified binary can be accepted.
 use crate::{
-    curseforge::{CurseForgeFile, FileAvailability},
+    curseforge::{CurseForgeFile, CurseForgeResolveReport, FileAvailability},
     install::InstalledMod,
     safe_path,
 };
@@ -27,8 +27,14 @@ pub fn import_restricted_mod(
     official: &CurseForgeFile,
     cancel: &AtomicBool,
 ) -> Result<InstalledMod, String> {
-    if official.availability == FileAvailability::Available {
-        return Err("file is already approved for normal CDN download".into());
+    if !official.allows_manual_import() {
+        return Err(match official.availability {
+            FileAvailability::MetadataDenied403 =>
+                "HTTP 403 denied file metadata; blind manual import is forbidden".into(),
+            FileAvailability::Available =>
+                "file is already approved for normal CDN download".into(),
+            _ => "manual import requires authoritative filename, SHA-1 and size".into(),
+        });
     }
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".into());
@@ -157,6 +163,36 @@ pub fn import_restricted_mod(
     })
 }
 
+/// Import exactly one pair from an existing resolver report. This API accepts
+/// no CurseForgeApi, so a single manual JAR never re-resolves the full pack.
+pub fn import_restricted_mod_for_target(
+    local_file: &Path,
+    stage: &Path,
+    resolved: &CurseForgeResolveReport,
+    project_id: u64,
+    file_id: u64,
+    cancel: &AtomicBool,
+) -> Result<InstalledMod, String> {
+    if project_id == 0 || file_id == 0 {
+        return Err("manual import target IDs must be nonzero".into());
+    }
+    let mut matching = resolved.files.iter().filter(|entry| {
+        entry.project_id == project_id && entry.file_id == file_id
+    });
+    let entry = matching.next().ok_or("target project/file pair not found")?;
+    if matching.next().is_some() {
+        return Err("duplicate target project/file pair in resolver report".into());
+    }
+    if !entry.allows_manual_import() {
+        return Err(match entry.availability {
+            FileAvailability::MetadataDenied403 =>
+                "HTTP 403 denied file metadata; blind manual import is forbidden".into(),
+            _ => "target pair is not eligible for verified manual import".into(),
+        });
+    }
+    import_restricted_mod(local_file, stage, entry, cancel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +204,7 @@ mod tests {
             required: true,
             file_name: Some("restricted.jar".into()),
             download_url: None,
+            project_page_url: None,
             sha1: Some(format!("{:x}", Sha1::digest(bytes))),
             expected_size: Some(bytes.len() as u64),
             availability: FileAvailability::NeedsManualDownload,
@@ -242,4 +279,68 @@ mod tests {
             import_restricted_mod(&source, &stage, &official, &AtomicBool::new(false)).is_err()
         );
     }
+    #[test]
+    fn one_manual_jar_from_423_file_report_never_re_resolves_the_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let stage = root.join("large-pack.staging");
+        fs::create_dir(&stage).unwrap();
+        let source = root.join("user-selected.jar");
+        fs::write(&source, b"only the selected mod").unwrap();
+
+        let mut files = Vec::with_capacity(423);
+        for index in 0..423u64 {
+            if index == 211 {
+                files.push(fixture(b"only the selected mod"));
+            } else {
+                files.push(CurseForgeFile {
+                    project_id: 10_000 + index,
+                    file_id: 20_000 + index,
+                    required: true,
+                    file_name: Some(format!("mod-{index}.jar")),
+                    download_url: None,
+                    project_page_url: None,
+                    sha1: Some("a".repeat(40)),
+                    expected_size: Some(100),
+                    availability: FileAvailability::NeedsManualDownload,
+                    reason: "manual download".into(),
+                    dependencies: Vec::new(),
+                });
+            }
+        }
+        let resolved = CurseForgeResolveReport {
+            files,
+            resolved_count: 0,
+            needs_action_count: 423,
+            dependency_actions: Vec::new(),
+            ready: false,
+        };
+        let imported = import_restricted_mod_for_target(
+            &source, &stage, &resolved, 100, 200, &AtomicBool::new(false)
+        ).unwrap();
+        assert_eq!((imported.project_id, imported.file_id), (100, 200));
+        assert_eq!(
+            fs::read(stage.join("mods/restricted.jar")).unwrap(),
+            b"only the selected mod"
+        );
+        assert_eq!(resolved.files.len(), 423);
+    }
+
+    #[test]
+    fn metadata_denied_403_rejects_blind_manual_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let stage = root.join("denied-pack.staging");
+        fs::create_dir(&stage).unwrap();
+        let source = root.join("blind.jar");
+        fs::write(&source, b"unverifiable bytes").unwrap();
+        let mut denied = fixture(b"unverifiable bytes");
+        denied.file_name = None;
+        denied.sha1 = None;
+        denied.expected_size = None;
+        denied.availability = FileAvailability::MetadataDenied403;
+        assert!(import_restricted_mod(&source, &stage, &denied, &AtomicBool::new(false)).is_err());
+        assert!(!stage.join("mods").exists());
+    }
+
 }

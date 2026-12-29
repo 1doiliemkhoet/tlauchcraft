@@ -276,6 +276,7 @@ mod tests {
                 required: true,
                 file_name: Some("official.jar".into()),
                 download_url: None,
+                project_page_url: None,
                 sha1: Some(format!("{:x}", Sha1::digest(bytes))),
                 expected_size: Some(bytes.len() as u64),
                 availability: FileAvailability::NeedsManualDownload,

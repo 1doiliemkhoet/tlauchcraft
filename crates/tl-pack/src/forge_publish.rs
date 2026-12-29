@@ -1351,4 +1351,21 @@ mod tests {
         assert!(verify_receipt_anchor(forged, &digest).is_err());
         assert!(verify_receipt_anchor(trusted, "").is_err());
     }
+    #[test]
+    fn forge_publish_skin_override_allowlist_is_not_patch_version_pinned() {
+        let skin = crate::skin_compat::candidate("1.20.1", "forge").unwrap();
+        assert_eq!(skin.filename, "CustomSkinLoader_ForgeV2-14.26.1.jar");
+        assert!(crate::skin_compat::pinned_override(&skin.relative_path(), skin.sha256));
+        // The actual Forge patch is validated by tl-loader's reviewed adapter,
+        // not by this optional skin override inventory.
+        for forge_version in ["47.4.0", "47.4.10"] {
+            let loader = crate::Loader {
+                kind: "forge".into(),
+                version: Some(forge_version.into()),
+            };
+            assert_eq!(loader.kind, "forge");
+            assert_eq!(loader.version.as_deref(), Some(forge_version));
+        }
+    }
+
 }

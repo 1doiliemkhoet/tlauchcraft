@@ -657,6 +657,7 @@ mod tests {
                 required: true,
                 file_name: Some("fixture.jar".into()),
                 download_url: Some("https://edge.forgecdn.net/files/101/202/fixture.jar".into()),
+                project_page_url: None,
                 sha1: Some(sha1.clone()),
                 expected_size: Some(bytes.len() as u64),
                 availability: FileAvailability::Available,
