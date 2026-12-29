@@ -28,7 +28,7 @@ pub fn import_restricted_mod(
     cancel: &AtomicBool,
 ) -> Result<InstalledMod, String> {
     if !official.allows_manual_import() {
-        return Err(match official.availability {
+        return Err(match &official.availability {
             FileAvailability::MetadataDenied403 =>
                 "HTTP 403 denied file metadata; blind manual import is forbidden".into(),
             FileAvailability::Available =>
@@ -184,7 +184,7 @@ pub fn import_restricted_mod_for_target(
         return Err("duplicate target project/file pair in resolver report".into());
     }
     if !entry.allows_manual_import() {
-        return Err(match entry.availability {
+        return Err(match &entry.availability {
             FileAvailability::MetadataDenied403 =>
                 "HTTP 403 denied file metadata; blind manual import is forbidden".into(),
             _ => "target pair is not eligible for verified manual import".into(),
