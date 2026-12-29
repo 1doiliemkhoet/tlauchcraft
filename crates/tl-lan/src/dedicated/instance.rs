@@ -284,9 +284,12 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         create_instance(outside.path(), "outside", "Outside").unwrap();
         let link = tmp.path().join("linked");
-        if std::os::windows::fs::symlink_dir(outside.path().join("outside"), &link).is_err() {
-            return;
-        }
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_dir(outside.path().join("outside"), &link).is_err() { return; }
+        #[cfg(unix)]
+        if std::os::unix::fs::symlink(outside.path().join("outside"), &link).is_err() { return; }
+        #[cfg(not(any(windows, unix)))]
+        return;
         assert!(list_instances(tmp.path()).unwrap().is_empty());
     }
 
