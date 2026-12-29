@@ -113,10 +113,11 @@ fn select_file(release: &Release, spec: Candidate) -> Result<&ReleaseFile, Strin
     if files.next().is_some()
         || file.filename != spec.filename
         || !crate::modrinth::approved_modrinth_url(&file.url)
-        || file.url != format!(
-            "https://cdn.modrinth.com/data/{PROJECT}/versions/{}/{}",
-            spec.version_id, spec.filename
-        )
+        || file.url
+            != format!(
+                "https://cdn.modrinth.com/data/{PROJECT}/versions/{}/{}",
+                spec.version_id, spec.filename
+            )
         || file.size == 0
         || file.size > MAX_BYTES
         || file.hashes.sha1.len() != 40
@@ -204,14 +205,8 @@ mod tests {
 
     #[test]
     fn selects_only_reviewed_candidate_versions() {
-        assert_eq!(
-            candidate("1.16.5", "forge").unwrap().version_id,
-            "wLkp5dpJ"
-        );
-        assert_eq!(
-            candidate("1.20.1", "forge").unwrap().version_id,
-            "CcAsu9W3"
-        );
+        assert_eq!(candidate("1.16.5", "forge").unwrap().version_id, "wLkp5dpJ");
+        assert_eq!(candidate("1.20.1", "forge").unwrap().version_id, "CcAsu9W3");
         assert!(candidate("1.21.1", "forge").is_none());
         assert!(candidate("1.20.1", "vanilla").is_none());
     }

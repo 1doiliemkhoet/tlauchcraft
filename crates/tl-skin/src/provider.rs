@@ -121,8 +121,8 @@ fn no_symlink_ancestors(path: &Path) -> bool {
 fn safe_username_file(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     ![
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
-        "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     ]
     .contains(&upper.as_str())
 }
@@ -418,9 +418,9 @@ pub fn configure_forge_local(game_dir: &Path, model: &Model) -> crate::Result<()
             ));
         }
         let value: Value = serde_json::from_slice(&fs::read(&config)?)?;
-        let sources = value["loadlist"].as_array().ok_or_else(|| {
-            SkinError::InvalidInput("invalid managed skin configuration".into())
-        })?;
+        let sources = value["loadlist"]
+            .as_array()
+            .ok_or_else(|| SkinError::InvalidInput("invalid managed skin configuration".into()))?;
         if sources.len() != 1
             || sources[0]["name"] != CONFIG_NAME
             || sources[0]["type"] != "Legacy"
