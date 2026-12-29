@@ -371,7 +371,7 @@ impl VerifiedProcessorExecution {
                 "generated/client-extra.jar",
                 crate::forge_family::FORGE_1201_47410_EXTRA_SHA1,
             ),
-            ("generated/client-patched.jar", release.patched_sha1),
+            ("generated/forge-client.jar", release.patched_sha1),
         ];
         restore_verified_processor_execution_from_cache_with_pins(
             request,
@@ -1395,7 +1395,7 @@ mod tests {
                     .filter(|(path, _)| {
                         (*path == "generated/client-slim.jar" && index == 3)
                             || (*path == "generated/client-extra.jar" && index == 3)
-                            || (*path == "generated/client-patched.jar" && index == 5)
+                            || (*path == "generated/forge-client.jar" && index == 5)
                     })
                     .map(|(path, sha1)| ExpectedOutput {
                         relative_path: (*path).into(),
@@ -1424,7 +1424,7 @@ mod tests {
             ("generated/client-slim.jar", b"slim fixture".as_slice()),
             ("generated/client-extra.jar", b"extra fixture".as_slice()),
             (
-                "generated/client-patched.jar",
+                "generated/forge-client.jar",
                 b"patched fixture".as_slice(),
             ),
         ];
@@ -1469,7 +1469,7 @@ mod tests {
             ("generated/client-slim.jar", b"slim fixture".as_slice()),
             ("generated/client-extra.jar", b"extra fixture".as_slice()),
             (
-                "generated/client-patched.jar",
+                "generated/forge-client.jar",
                 b"patched fixture".as_slice(),
             ),
         ];
@@ -1506,7 +1506,7 @@ mod tests {
                 "0000000000000000000000000000000000000000",
             ),
             (
-                "generated/client-patched.jar",
+                "generated/forge-client.jar",
                 "0000000000000000000000000000000000000000",
             ),
         ];
@@ -1571,7 +1571,7 @@ mod tests {
                 "0000000000000000000000000000000000000000",
             ),
             (
-                "generated/client-patched.jar",
+                "generated/forge-client.jar",
                 "0000000000000000000000000000000000000000",
             ),
         ];
