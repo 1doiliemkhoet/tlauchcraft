@@ -670,7 +670,7 @@ pub fn configure_forge(
         let sources = value["loadlist"]
             .as_array()
             .ok_or_else(|| SkinError::InvalidInput("invalid managed skin configuration".into()))?;
-        let local_owned = sources.len() >= 1
+        let local_owned = !sources.is_empty()
             && sources[0]["name"] == CONFIG_NAME
             && sources[0]["type"] == "Legacy"
             && sources[0]["skin"] == CONFIG_SKIN
