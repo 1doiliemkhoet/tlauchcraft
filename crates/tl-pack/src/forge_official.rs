@@ -53,9 +53,10 @@ fn acquire_processor_cache_lock(
         match OpenOptions::new().write(true).create_new(true).open(path) {
             Ok(mut file) => {
                 let lock = ProcessorCacheLock { path: path.to_path_buf() };
-                if let Err(error) = writeln!(file, "pid={}", std::process::id())
-                    .and_then(|_| file.sync_all())
-                {
+                let write_result = writeln!(file, "pid={}", std::process::id())
+                    .and_then(|_| file.sync_all());
+                drop(file);
+                if let Err(error) = write_result {
                     drop(lock);
                     return Err(format!("Forge processor cache lock write: {error}"));
                 }
