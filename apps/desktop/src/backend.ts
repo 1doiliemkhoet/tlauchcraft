@@ -3,6 +3,14 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 export type SkinModel = 'classic' | 'slim';
 export type SkinRecord = { id: string; name: string; sha256: string; model: SkinModel; legacy: boolean };
+export type LanSkinHostSession = {
+  bind_ip: string; skin_service_root: string; session_token: string;
+  status: 'LAN Skin Configured (Unverified in-game)';
+};
+export type LanSkinJoinReceipt = {
+  peer_id: string; skin_service_root: string;
+  status: 'LAN Skin Configured (Unverified in-game)';
+};
 export type Feature = 'profiles' | 'instances' | 'versions' | 'modpacks' | 'pack_inspection' | 'skins' | 'lan' | 'game' | 'settings' | 'downloads';
 export type Capabilities = { schema_version: number; features: Record<Feature, boolean>; provider: string };
 // Matched to tl-core serde serialization. UUID and DateTime<Utc> serialize as strings.
@@ -114,6 +122,12 @@ export const operations = {
   previewSkin: (c: Capabilities, skinId: string) => call<number[]>(c, 'skins', 'skin_preview', {skinId}),
   selectSkin: (c: Capabilities, profileId: string, skinId: string, model: SkinModel, instanceId: string | null = null) => call<void>(c, 'skins', 'skin_select', {profileId,skinId,model,instanceId}),
   lanStatus: (c: Capabilities) => call<unknown>(c, 'lan', 'lan_status'),
+  listLanSkinIpv4: (c: Capabilities) => call<string[]>(c, 'lan', 'lan_skin_list_private_ipv4'),
+  startLanSkinSession: (c: Capabilities, bindIp: string, profileId: string) =>
+    call<LanSkinHostSession>(c, 'lan', 'lan_skin_start_session', { bindIp, profileId }),
+  stopLanSkinSession: (c: Capabilities) => call<void>(c, 'lan', 'lan_skin_stop_session'),
+  joinAndUploadLanSkin: (c: Capabilities, skinServiceRoot: string, sessionToken: string, profileId: string, instanceId: string) =>
+    call<LanSkinJoinReceipt>(c, 'lan', 'lan_skin_join_and_upload', { skinServiceRoot, sessionToken, profileId, instanceId }),
 };
 export const EVENT_NAMES = ['profile-changed','instance-changed','download-progress','download-verified','pack-inspect','pack-needs_action','pack-ready','loader-installed','java-resolved','game-started','game-exited','lan-server_started','lan-peer_joined','skin-selected','skin-local_verified','skin-peer_verified'] as const;
 export async function subscribeProgress(handler: (event: ProgressEvent) => void): Promise<() => void> {
