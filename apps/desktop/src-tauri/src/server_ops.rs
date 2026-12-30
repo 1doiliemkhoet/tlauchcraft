@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::{collections::{HashMap, VecDeque}, net::Ipv4Addr, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use std::{collections::{HashMap, VecDeque}, net::Ipv4Addr, path::PathBuf, sync::{Arc, Mutex}, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tl_lan::dedicated::instance::validate_server_id;
 use tl_lan::dedicated::{
@@ -13,18 +13,18 @@ use tl_lan::dedicated::{
 const MAX_LOG_LINES: usize = 2_000;
 const MAX_IPC_LOG_LINES: usize = 400;
 const MAX_LOG_LINE_BYTES: usize = 2_048;
-const JAVA_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Default)]
 pub struct ServerOpsState {
     managers: Arc<Mutex<HashMap<String, Arc<Mutex<DedicatedServerManager>>>>>,
     logs: Arc<Mutex<HashMap<String, VecDeque<ServerLog>>>>,
     statuses: Arc<Mutex<HashMap<String, ProcessState>>>,
-    java17_cache: Arc<Mutex<Option<(Instant, bool)>>>,
+    java17_cache: Arc<Mutex<Option<bool>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerLog {
+    pub sequence: u64,
     pub stream: String,
     pub line: String,
 }
@@ -33,6 +33,7 @@ pub struct ServerLog {
 pub struct ServerDetails {
     pub manifest: DedicatedServerManifest,
     pub java_17_available: bool,
+    pub java_17_checked: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -64,8 +65,15 @@ pub struct ServerImportResult {
 #[derive(Debug, Clone, Serialize)]
 struct ServerLogEvent {
     server_id: String,
+    sequence: u64,
     stream: String,
     line: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerLogDelta {
+    pub next_sequence: u64,
+    pub logs: Vec<ServerLog>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,29 +145,19 @@ fn bounded_log_tail(logs: &VecDeque<ServerLog>) -> Vec<ServerLog> {
         .collect()
 }
 
-fn cached_java17_available(
-    cache: &Mutex<Option<(Instant, bool)>>,
-    now: Instant,
-    discover: impl FnOnce() -> bool,
-) -> bool {
-    let mut cached = cache.lock().expect("Java discovery cache poisoned");
-    if let Some((checked_at, available)) = *cached {
-        if now.saturating_duration_since(checked_at) < JAVA_DISCOVERY_CACHE_TTL {
-            return available;
-        }
-    }
-    let available = discover();
-    *cached = Some((now, available));
-    available
+fn cached_java17_available(cache: &Mutex<Option<bool>>) -> Option<bool> {
+    *cache.lock().ok()?
 }
 
-fn push_log(state: &ServerOpsState, server_id: &str, mut log: ServerLog) {
+fn push_log(state: &ServerOpsState, server_id: &str, mut log: ServerLog) -> ServerLog {
     log.line = truncate_log_line(log.line);
     if let Ok(mut all) = state.logs.lock() {
         let ring = all.entry(server_id.to_owned()).or_default();
-        ring.push_back(log);
+        log.sequence = ring.back().map_or(1, |last| last.sequence.saturating_add(1));
+        ring.push_back(log.clone());
         while ring.len() > MAX_LOG_LINES { ring.pop_front(); }
     }
+    log
 }
 fn collect_events(app: AppHandle, state: ServerOpsState, server_id: String, manager: Arc<Mutex<DedicatedServerManager>>) {
     drop(std::thread::Builder::new().name(format!("tl-server-events-{server_id}")).spawn(move || {
@@ -174,7 +172,7 @@ fn collect_events(app: AppHandle, state: ServerOpsState, server_id: String, mana
                     ServerEvent::Output { stream, line } => {
                         let line = truncate_log_line(line);
                         let stream = format!("{stream:?}");
-                        push_log(&state, &server_id, ServerLog { stream: stream.clone(), line: line.clone() });
+                        let log = push_log(&state, &server_id, ServerLog { sequence: 0, stream: stream.clone(), line: line.clone() });
                         if let Some((_, tail)) = line.rsplit_once(": ") {
                             if let Some(username) = tail.strip_suffix(" joined the game") {
                                 let _ = app.emit("server:player-joined", serde_json::json!({"server_id":server_id,"username":username}));
@@ -182,7 +180,7 @@ fn collect_events(app: AppHandle, state: ServerOpsState, server_id: String, mana
                                 let _ = app.emit("server:player-left", serde_json::json!({"server_id":server_id,"username":username}));
                             }
                         }
-                        let _ = app.emit("server:log", ServerLogEvent { server_id: server_id.clone(), stream, line });
+                        let _ = app.emit("server:log", ServerLogEvent { server_id: server_id.clone(), sequence: log.sequence, stream, line });
                     }
                     ServerEvent::Ready => { if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::Running); } let _ = app.emit("server:startup-ready", serde_json::json!({"server_id":server_id})); }
                     ServerEvent::Crashed { exit_code } => { if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::Crashed); } let _ = app.emit("server:crashed", serde_json::json!({"server_id":server_id,"exit_code":exit_code})); }
@@ -206,40 +204,51 @@ fn collect_events(app: AppHandle, state: ServerOpsState, server_id: String, mana
 }
 
 #[tauri::command]
-pub fn server_list(app: AppHandle) -> Result<Vec<DedicatedServerManifest>, String> {
-    list_instances(&dedicated_root(&app)?).map_err(map_core_error)
+pub async fn server_list(app: AppHandle) -> Result<Vec<DedicatedServerManifest>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        list_instances(&dedicated_root(&app)?).map_err(map_core_error)
+    }).await.map_err(|e| format!("SERVER_LIST_WORKER: {e}"))?
 }
 #[tauri::command]
 pub async fn server_import_pack(app: AppHandle, archive_path: String, server_id: String, display_name: String) -> Result<ServerImportResult, String> {
-    validate_server_id(&server_id).map_err(|e| format!("INVALID_SERVER_ID: {e}"))?;
-    let archive = PathBuf::from(&archive_path);
-    if !archive.is_absolute() || !archive.is_file() { return Err("INVALID_SERVER_PACK: archive must be an existing absolute ZIP path".into()); }
-    let root = dedicated_root(&app)?;
-    let app_for_progress = app.clone();
-    let id_for_progress = server_id.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        validate_server_id(&server_id).map_err(|e| format!("INVALID_SERVER_ID: {e}"))?;
+        let archive = PathBuf::from(&archive_path);
+        if !archive.is_absolute() || !archive.is_file() { return Err("INVALID_SERVER_PACK: archive must be an existing absolute ZIP path".into()); }
+        let root = dedicated_root(&app)?;
+        let id_for_progress = server_id.clone();
         let instance = create_instance(&root, &server_id, &display_name).map_err(map_core_error)?;
-        let result = import_server_pack_with_progress(&instance.root, &archive, move |p: ImportProgress| {
-            let _ = app_for_progress.emit("server:import-progress", ServerImportProgressEvent {
+        import_server_pack_with_progress(&instance.root, &archive, move |p: ImportProgress| {
+            let _ = app.emit("server:import-progress", ServerImportProgressEvent {
                 server_id: id_for_progress.clone(), stage: p.stage, entries_processed: p.entries_processed,
                 total_entries: p.total_entries, bytes_extracted: p.bytes_extracted,
             });
-        });
-        result.map_err(map_core_error)?;
+        }).map_err(map_core_error)?;
         let manifest: DedicatedServerManifest = serde_json::from_slice(&std::fs::read(&instance.manifest).map_err(|e| format!("IO_ERROR: {e}"))?)
             .map_err(|e| format!("INVALID_SERVER_CONFIGURATION: {e}"))?;
         Ok(ServerImportResult { manifest, server_pack_path: instance.server_pack.to_string_lossy().into_owned() })
     }).await.map_err(|e| format!("IMPORT_WORKER: {e}"))?
 }
 #[tauri::command]
-pub fn server_get_details(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String) -> Result<ServerDetails, String> {
-    let p = paths(&app, &server_id)?;
-    let manifest = serde_json::from_slice(&std::fs::read(&p.manifest).map_err(|e| format!("IO_ERROR: {e}"))?)
-        .map_err(|e| format!("INVALID_SERVER_CONFIGURATION: {e}"))?;
-    let java_17_available = cached_java17_available(&state.java17_cache, Instant::now(), || {
-        discover_java17(None).is_ok()
-    });
-    Ok(ServerDetails { manifest, java_17_available })
+pub async fn server_get_details(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String) -> Result<ServerDetails, String> {
+    let cache = state.java17_cache.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = paths(&app, &server_id)?;
+        let manifest = serde_json::from_slice(&std::fs::read(&p.manifest).map_err(|e| format!("IO_ERROR: {e}"))?)
+            .map_err(|e| format!("INVALID_SERVER_CONFIGURATION: {e}"))?;
+        let cached = cached_java17_available(&cache);
+        Ok(ServerDetails { manifest, java_17_available: cached.unwrap_or(false), java_17_checked: cached.is_some() })
+    }).await.map_err(|e| format!("SERVER_DETAILS_WORKER: {e}"))?
+}
+
+#[tauri::command]
+pub async fn server_discover_java17(state: State<'_, ServerOpsState>) -> Result<bool, String> {
+    let cache = state.java17_cache.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let available = discover_java17(None).is_ok();
+        *cache.lock().map_err(|_| "JAVA_DISCOVERY_CACHE: poisoned".to_string())? = Some(available);
+        Ok(available)
+    }).await.map_err(|e| format!("JAVA_DISCOVERY_WORKER: {e}"))?
 }
 #[tauri::command]
 pub fn server_get_status(state: State<'_, ServerOpsState>, server_id: String) -> Result<ServerStatus, String> {
@@ -253,8 +262,14 @@ pub fn server_get_status(state: State<'_, ServerOpsState>, server_id: String) ->
 }
 #[tauri::command]
 pub async fn server_start(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String) -> Result<(), String> {
-    let p = paths(&app, &server_id)?;
-    let plan = build_forge_1201_plan(&p.server_pack, None).map_err(map_core_error)?;
+    let shared = state.inner().clone();
+    let app_for_plan = app.clone();
+    let id_for_plan = server_id.clone();
+    let p = tauri::async_runtime::spawn_blocking(move || paths(&app_for_plan, &id_for_plan))
+        .await.map_err(|e| format!("SERVER_PATH_WORKER: {e}"))??;
+    let pack_path = p.server_pack.clone();
+    let plan = tauri::async_runtime::spawn_blocking(move || build_forge_1201_plan(&pack_path, None).map_err(map_core_error))
+        .await.map_err(|e| format!("SERVER_PLAN_WORKER: {e}"))??;
     let manager = manager_for(&state, &server_id)?;
     {
         let mut statuses = state.statuses.lock().map_err(|_| "SERVER_STATUS_LOCK: poisoned".to_string())?;
@@ -267,7 +282,7 @@ pub async fn server_start(app: AppHandle, state: State<'_, ServerOpsState>, serv
     let _ = app.emit("server:state-changed", ServerStateEvent {
         server_id: server_id.clone(), from: ProcessState::Stopped, to: ProcessState::Starting
     });
-    let state_for_thread = state.inner().clone();
+    let state_for_thread = shared;
     let app_for_thread = app.clone();
     let id = server_id.clone();
     drop(tauri::async_runtime::spawn_blocking(move || {
@@ -325,56 +340,80 @@ pub fn server_get_logs(state: State<'_, ServerOpsState>, server_id: String) -> R
     let all = state.logs.lock().map_err(|_| "SERVER_LOG_LOCK: poisoned".to_string())?;
     Ok(all.get(&server_id).map(bounded_log_tail).unwrap_or_default())
 }
+
 #[tauri::command]
-pub fn server_update_config(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String, bind: String, port: u16, trusted_lan: bool, view_distance: u8, simulation_distance: u8, online_mode: bool) -> Result<String, String> {
-    let p = paths(&app, &server_id)?;
-    let manager = manager_for(&state, &server_id)?;
-    let m = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?;
-    if m.state() != ProcessState::Stopped { return Err("CONFIG_SERVER_MUST_BE_STOPPED: stop the server before editing configuration".into()); }
-    let network = if trusted_lan {
-        NetworkProfile::trusted_lan(bind.parse::<Ipv4Addr>().map_err(|_| "UNSAFE_NETWORK_BIND: invalid IPv4".to_string())?, port).map_err(map_core_error)?
-    } else {
-        if bind != "127.0.0.1" { return Err("UNSAFE_NETWORK_BIND: Local only must bind 127.0.0.1".into()); }
-        NetworkProfile::local_only()
-    };
-    let mut managed = ManagedServerProperties::from_network(&network).map_err(map_core_error)?;
-    managed.online_mode = online_mode;
-    managed.view_distance = view_distance;
-    managed.simulation_distance = simulation_distance;
-    let backup = update_server_properties(&p.server_pack.join("server.properties"), &managed, &p.backups).map_err(map_core_error)?;
-    Ok(backup.to_string_lossy().into_owned())
+pub fn server_get_logs_since(state: State<'_, ServerOpsState>, server_id: String, after_sequence: u64) -> Result<ServerLogDelta, String> {
+    validate_server_id(&server_id).map_err(|e| format!("INVALID_SERVER_ID: {e}"))?;
+    let all = state.logs.lock().map_err(|_| "SERVER_LOG_LOCK: poisoned".to_string())?;
+    let ring = all.get(&server_id);
+    let next_sequence = ring.and_then(|logs| logs.back()).map_or(after_sequence, |log| log.sequence);
+    let logs = ring.map(|logs| logs.iter().filter(|log| log.sequence > after_sequence)
+        .take(MAX_IPC_LOG_LINES).cloned().collect()).unwrap_or_default();
+    Ok(ServerLogDelta { next_sequence, logs })
 }
 #[tauri::command]
-pub fn server_get_players(app: AppHandle, server_id: String) -> Result<Vec<OfflinePlayer>, String> {
-    list_players(&paths(&app, &server_id)?).map_err(map_core_error)
+pub async fn server_update_config(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String, bind: String, port: u16, trusted_lan: bool, view_distance: u8, simulation_distance: u8, online_mode: bool) -> Result<String, String> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = paths(&app, &server_id)?;
+        let manager = manager_for(&shared, &server_id)?;
+        let m = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?;
+        if m.state() != ProcessState::Stopped { return Err("CONFIG_SERVER_MUST_BE_STOPPED: stop the server before editing configuration".into()); }
+        let network = if trusted_lan {
+            NetworkProfile::trusted_lan(bind.parse::<Ipv4Addr>().map_err(|_| "UNSAFE_NETWORK_BIND: invalid IPv4".to_string())?, port).map_err(map_core_error)?
+        } else {
+            if bind != "127.0.0.1" { return Err("UNSAFE_NETWORK_BIND: Local only must bind 127.0.0.1".into()); }
+            NetworkProfile::local_only()
+        };
+        let mut managed = ManagedServerProperties::from_network(&network).map_err(map_core_error)?;
+        managed.online_mode = online_mode;
+        managed.view_distance = view_distance;
+        managed.simulation_distance = simulation_distance;
+        let backup = update_server_properties(&p.server_pack.join("server.properties"), &managed, &p.backups).map_err(map_core_error)?;
+        Ok(backup.to_string_lossy().into_owned())
+    }).await.map_err(|e| format!("SERVER_CONFIG_WORKER: {e}"))?
 }
 #[tauri::command]
-pub fn server_create_backup(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String, backup_name: String) -> Result<BackupResult, String> {
-    let p = paths(&app, &server_id)?;
-    let manager = manager_for(&state, &server_id)?;
-    let m = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?;
-    let report = backup_world(&p, &backup_name, &m).map_err(map_core_error)?;
-    let result = BackupResult { destination: report.destination.to_string_lossy().into_owned(), files_count: report.manifest.files_count, total_bytes: report.manifest.total_bytes };
-    let _ = app.emit("server:backup-completed", serde_json::json!({"server_id":server_id,"report":result}));
-    Ok(result)
+pub async fn server_get_players(app: AppHandle, server_id: String) -> Result<Vec<OfflinePlayer>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        list_players(&paths(&app, &server_id)?).map_err(map_core_error)
+    }).await.map_err(|e| format!("SERVER_PLAYERS_WORKER: {e}"))?
 }
 #[tauri::command]
-pub fn server_list_backups(app: AppHandle, server_id: String) -> Result<Vec<BackupEntry>, String> {
-    list_backups(&paths(&app, &server_id)?).map_err(map_core_error)
+pub async fn server_create_backup(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String, backup_name: String) -> Result<BackupResult, String> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = paths(&app, &server_id)?;
+        let manager = manager_for(&shared, &server_id)?;
+        let m = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?;
+        let report = backup_world(&p, &backup_name, &m).map_err(map_core_error)?;
+        let result = BackupResult { destination: report.destination.to_string_lossy().into_owned(), files_count: report.manifest.files_count, total_bytes: report.manifest.total_bytes };
+        let _ = app.emit("server:backup-completed", serde_json::json!({"server_id":server_id,"report":result}));
+        Ok(result)
+    }).await.map_err(|e| format!("SERVER_BACKUP_WORKER: {e}"))?
 }
 #[tauri::command]
-pub fn server_restore_backup(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String, backup_id: String) -> Result<RestoreResult, String> {
-    let p = paths(&app, &server_id)?;
-    if backup_id.is_empty() || backup_id.len() > 128 || !backup_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-        return Err("INVALID_BACKUP_ID: invalid backup identifier".into());
-    }
-    let entries = list_backups(&p).map_err(map_core_error)?;
-    let entry = entries.iter().find(|e| e.backup_id == backup_id).ok_or("BACKUP_NOT_FOUND: backup does not exist")?;
-    if entry.status != "valid" { return Err(format!("BACKUP_MANIFEST_INVALID: restore disabled for backup status {}", entry.status)); }
-    let manager = manager_for(&state, &server_id)?;
-    let m = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?;
-    let report = restore_world(&p.backups.join(&backup_id), &p.world, &m).map_err(map_core_error)?;
-    Ok(RestoreResult { files_count: report.files_count, total_bytes: report.total_bytes, preserved_world: report.preserved_world.map(|p| p.to_string_lossy().into_owned()) })
+pub async fn server_list_backups(app: AppHandle, server_id: String) -> Result<Vec<BackupEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        list_backups(&paths(&app, &server_id)?).map_err(map_core_error)
+    }).await.map_err(|e| format!("SERVER_BACKUPS_WORKER: {e}"))?
+}
+#[tauri::command]
+pub async fn server_restore_backup(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String, backup_id: String) -> Result<RestoreResult, String> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = paths(&app, &server_id)?;
+        if backup_id.is_empty() || backup_id.len() > 128 || !backup_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return Err("INVALID_BACKUP_ID: invalid backup identifier".into());
+        }
+        let entries = list_backups(&p).map_err(map_core_error)?;
+        let entry = entries.iter().find(|e| e.backup_id == backup_id).ok_or("BACKUP_NOT_FOUND: backup does not exist")?;
+        if entry.status != "valid" { return Err(format!("BACKUP_MANIFEST_INVALID: restore disabled for backup status {}", entry.status)); }
+        let manager = manager_for(&shared, &server_id)?;
+        let m = manager.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?;
+        let report = restore_world(&p.backups.join(&backup_id), &p.world, &m).map_err(map_core_error)?;
+        Ok(RestoreResult { files_count: report.files_count, total_bytes: report.total_bytes, preserved_world: report.preserved_world.map(|p| p.to_string_lossy().into_owned()) })
+    }).await.map_err(|e| format!("SERVER_RESTORE_WORKER: {e}"))?
 }
 
 impl ServerOpsState {
@@ -398,6 +437,7 @@ mod tests {
         let mut logs = VecDeque::new();
         for index in 0..(MAX_IPC_LOG_LINES + 25) {
             logs.push_back(ServerLog {
+                sequence: index as u64 + 1,
                 stream: "Stdout".into(),
                 line: format!("line-{index}"),
             });
@@ -415,21 +455,16 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let cache = Mutex::new(None);
         let calls = AtomicUsize::new(0);
-        let start = Instant::now();
-        assert!(cached_java17_available(&cache, start, || {
+        let discovered = {
+            let value = true;
             calls.fetch_add(1, Ordering::SeqCst);
-            true
-        }));
-        assert!(cached_java17_available(&cache, start + Duration::from_secs(20), || {
-            calls.fetch_add(1, Ordering::SeqCst);
-            false
-        }));
+            *cache.lock().unwrap() = Some(value);
+            value
+        };
+        assert!(discovered);
+        assert_eq!(cached_java17_available(&cache), Some(true));
+        assert_eq!(cached_java17_available(&cache), Some(true));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert!(!cached_java17_available(&cache, start + JAVA_DISCOVERY_CACHE_TTL, || {
-            calls.fetch_add(1, Ordering::SeqCst);
-            false
-        }));
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]

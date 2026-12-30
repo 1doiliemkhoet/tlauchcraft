@@ -5,6 +5,17 @@ use std::{path::{Path, PathBuf}, process::Command};
 use tl_storage::{default_data_dir, SqliteStore, InstanceStore};
 use uuid::Uuid;
 
+/// Apply the Windows no-console creation flag to every child process launched by this module.
+fn configure_no_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW; no other creation flags are currently required.
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JavaSettings {
     pub instance_id: String,
@@ -124,11 +135,7 @@ pub fn validate(xms:u32,xmx:u32,java:&str,_mem:&MemoryInfo)->Result<(),String>{
         }
         let mut probe=Command::new(path);
         probe.arg("-version");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            probe.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
+        configure_no_window(&mut probe);
         let output=probe.output().map_err(|e|format!("Java probe failed: {e}"))?;
         if !output.status.success() {return Err("Selected Java executable failed -version".into())}
         let s=format!("{}{}",String::from_utf8_lossy(&output.stderr),String::from_utf8_lossy(&output.stdout));
@@ -236,10 +243,10 @@ pub fn detect_java(required: u32) -> Result<Option<JavaDetection>, String> {
     }
 
     fn read_version(path: &Path) -> Option<u32> {
-        use std::os::windows::process::CommandExt;
-        let mut child = Command::new(path)
-            .arg("-version")
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        let mut command = Command::new(path);
+        command.arg("-version");
+        configure_no_window(&mut command);
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

@@ -27,46 +27,54 @@ fn open_library() -> Result<SkinLibrary,String> {
 }
 
 #[tauri::command]
-pub fn skin_list() -> Result<Vec<SkinRecord>,String> {
-    let _guard=SKIN_LOCK.lock().map_err(|_|"Skin lock unavailable")?;
-    Ok(open_library()?.list())
+pub async fn skin_list() -> Result<Vec<SkinRecord>,String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let _guard=SKIN_LOCK.lock().map_err(|_|"Skin lock unavailable")?;
+        Ok(open_library()?.list())
+    }).await.map_err(|e|format!("Skin list worker failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn skin_import(path:String,name:String,model:Model) -> Result<SkinRecord,String> {
-    let _guard=SKIN_LOCK.lock().map_err(|_|"Skin lock unavailable")?;
-    let path=PathBuf::from(path);
-    if !path.is_absolute() || !path.is_file() {
-        return Err("Select an existing PNG".into());
-    }
-    let mut bytes=Vec::new();
-    fs::File::open(path).map_err(|e|e.to_string())?.take(2*1024*1024+1)
-        .read_to_end(&mut bytes).map_err(|e|e.to_string())?;
-    open_library()?.import_png(&name,&bytes,model).map_err(|e|e.to_string())
+pub async fn skin_import(path:String,name:String,model:Model) -> Result<SkinRecord,String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard=SKIN_LOCK.lock().map_err(|_|"Skin lock unavailable")?;
+        let path=PathBuf::from(path);
+        if !path.is_absolute() || !path.is_file() {
+            return Err("Select an existing PNG".into());
+        }
+        let mut bytes=Vec::new();
+        fs::File::open(path).map_err(|e|e.to_string())?.take(2*1024*1024+1)
+            .read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+        open_library()?.import_png(&name,&bytes,model).map_err(|e|e.to_string())
+    }).await.map_err(|e|format!("Skin import worker failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn skin_preview(skin_id:Uuid) -> Result<Vec<u8>,String> {
-    let _guard=SKIN_LOCK.lock().map_err(|_|"Skin lock unavailable")?;
-    open_library()?.export_png(skin_id).map_err(|e|e.to_string())
+pub async fn skin_preview(skin_id:Uuid) -> Result<Vec<u8>,String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard=SKIN_LOCK.lock().map_err(|_|"Skin lock unavailable")?;
+        open_library()?.export_png(skin_id).map_err(|e|e.to_string())
+    }).await.map_err(|e|format!("Skin preview worker failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn skin_select(profile_id:Uuid,skin_id:Uuid,model:Model,instance_id:Option<Uuid>) -> Result<(),String> {
-    let _guard=SKIN_LOCK.lock().map_err(|_|"Skin lock unavailable")?;
-    let mut store=super::open_store().map_err(|e|e.to_string())?;
-    let mut profile=store.get_profile(profile_id).map_err(|e|e.to_string())?.ok_or("Profile not found")?;
-    let mut library=open_library()?;
-    if let Some(instance_id)=instance_id {
-        let instance=store.get_instance(instance_id).map_err(|e|e.to_string())?.ok_or("Instance not found")?;
-        if instance.profile_id!=profile_id { return Err("Instance/profile mismatch".into()); }
-        return library.assign_instance_override(instance_id,tl_core::SkinSelection{
-            profile_id,skin_id,model,cape_id:None
-        }).map_err(|e|e.to_string());
-    }
-    library.assign_foundation_profile(&mut profile,skin_id,model).map_err(|e|e.to_string())?;
-    profile.updated_at=chrono::Utc::now();
-    store.update_profile(&profile).map_err(|e|format!("Skin selection needs reconciliation; reselect: {e}"))
+pub async fn skin_select(profile_id:Uuid,skin_id:Uuid,model:Model,instance_id:Option<Uuid>) -> Result<(),String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard=SKIN_LOCK.lock().map_err(|_|"Skin lock unavailable")?;
+        let mut store=super::open_store().map_err(|e|e.to_string())?;
+        let mut profile=store.get_profile(profile_id).map_err(|e|e.to_string())?.ok_or("Profile not found")?;
+        let mut library=open_library()?;
+        if let Some(instance_id)=instance_id {
+            let instance=store.get_instance(instance_id).map_err(|e|e.to_string())?.ok_or("Instance not found")?;
+            if instance.profile_id!=profile_id { return Err("Instance/profile mismatch".into()); }
+            return library.assign_instance_override(instance_id,tl_core::SkinSelection{
+                profile_id,skin_id,model,cape_id:None
+            }).map_err(|e|e.to_string());
+        }
+        library.assign_foundation_profile(&mut profile,skin_id,model).map_err(|e|e.to_string())?;
+        profile.updated_at=chrono::Utc::now();
+        store.update_profile(&profile).map_err(|e|format!("Skin selection needs reconciliation; reselect: {e}"))
+    }).await.map_err(|e|format!("Skin selection worker failed: {e}"))?
 }
 
 struct HostSession {
@@ -124,14 +132,16 @@ fn private_ipv4(ip: Ipv4Addr) -> bool { ip.is_private() && !ip.is_loopback() && 
 /// Discover the private IPv4 address selected by the OS route table. The UI lets
 /// the user explicitly choose this returned address; backend validates it again.
 #[tauri::command]
-pub fn lan_skin_list_private_ipv4() -> Result<Vec<String>,String> {
-    let socket=UdpSocket::bind((Ipv4Addr::UNSPECIFIED,0)).map_err(|e|e.to_string())?;
-    socket.connect("192.0.2.1:9").map_err(|e|format!("Unable to determine LAN interface: {e}"))?;
-    let ip=match socket.local_addr().map_err(|e|e.to_string())?.ip() {
-        std::net::IpAddr::V4(ip) if private_ipv4(ip)=>ip,
-        _=>return Err("No active private LAN IPv4 route was detected".into()),
-    };
-    Ok(vec![ip.to_string()])
+pub async fn lan_skin_list_private_ipv4() -> Result<Vec<String>,String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let socket=UdpSocket::bind((Ipv4Addr::UNSPECIFIED,0)).map_err(|e|e.to_string())?;
+        socket.connect("192.0.2.1:9").map_err(|e|format!("Unable to determine LAN interface: {e}"))?;
+        let ip=match socket.local_addr().map_err(|e|e.to_string())?.ip() {
+            std::net::IpAddr::V4(ip) if private_ipv4(ip)=>ip,
+            _=>return Err("No active private LAN IPv4 route was detected".into()),
+        };
+        Ok(vec![ip.to_string()])
+    }).await.map_err(|e|format!("LAN interface worker failed: {e}"))?
 }
 
 fn profile_and_library(profile_id: Uuid) -> Result<(OfflineProfile,SkinLibrary),String> {
@@ -144,35 +154,38 @@ fn profile_and_library(profile_id: Uuid) -> Result<(OfflineProfile,SkinLibrary),
 }
 
 #[tauri::command]
-pub fn lan_skin_start_session(
+pub async fn lan_skin_start_session(
     state: tauri::State<'_,std::sync::Arc<LanSkinState>>,
     bind_ip: String,
     profile_id: String,
 ) -> Result<LanSkinHostSession,String> {
-    let ip:Ipv4Addr=bind_ip.parse().map_err(|_|"Select a valid private IPv4 address")?;
-    if !private_ipv4(ip) { return Err("LAN skin service can bind only to a private LAN IPv4 address".into()); }
-    let profile_uuid=Uuid::parse_str(&profile_id).map_err(|_|"Invalid profile ID")?;
-    let (profile,library)=profile_and_library(profile_uuid)?;
-    let mut host=state.host.lock().map_err(|_|"LAN skin state unavailable")?;
-    if host.is_some() { return Err("A LAN skin host session is already active; stop it first".into()); }
-    let session=skin_service::start_session(SessionConfig{
-        bind_ip:ip, port:0, host_username:profile.username.clone()
-    }).map_err(|e|format!("Unable to start LAN skin service: {e:?}"))?;
-    let credentials=session.credentials();
-    if let Some(selection)=library.selection(profile_uuid,None) {
-        let png=library.export_png(selection.skin_id).map_err(|e|e.to_string())?;
-        let model=match selection.model { Model::Classic=>LanSkinModel::Classic, Model::Slim=>LanSkinModel::Slim };
-        session.register_host_skin(model,&png)
-            .map_err(|e|format!("Unable to register host skin: {e:?}"))?;
-    }
-    let response=LanSkinHostSession{
-        bind_ip:ip.to_string(),
-        skin_service_root:credentials.skin_service_root.clone(),
-        session_token:credentials.session_token.clone(),
-        status:"LAN Skin Configured (Unverified in-game)",
-    };
-    *host=Some(HostSession{session,profile_id:profile_uuid,skin_service_root:credentials.skin_service_root});
-    Ok(response)
+    let shared=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let ip:Ipv4Addr=bind_ip.parse().map_err(|_|"Select a valid private IPv4 address")?;
+        if !private_ipv4(ip) { return Err("LAN skin service can bind only to a private LAN IPv4 address".into()); }
+        let profile_uuid=Uuid::parse_str(&profile_id).map_err(|_|"Invalid profile ID")?;
+        let (profile,library)=profile_and_library(profile_uuid)?;
+        let mut host=shared.host.lock().map_err(|_|"LAN skin state unavailable")?;
+        if host.is_some() { return Err("A LAN skin host session is already active; stop it first".into()); }
+        let session=skin_service::start_session(SessionConfig{
+            bind_ip:ip, port:0, host_username:profile.username.clone()
+        }).map_err(|e|format!("Unable to start LAN skin service: {e:?}"))?;
+        let credentials=session.credentials();
+        if let Some(selection)=library.selection(profile_uuid,None) {
+            let png=library.export_png(selection.skin_id).map_err(|e|e.to_string())?;
+            let model=match selection.model { Model::Classic=>LanSkinModel::Classic, Model::Slim=>LanSkinModel::Slim };
+            session.register_host_skin(model,&png)
+                .map_err(|e|format!("Unable to register host skin: {e:?}"))?;
+        }
+        let response=LanSkinHostSession{
+            bind_ip:ip.to_string(),
+            skin_service_root:credentials.skin_service_root.clone(),
+            session_token:credentials.session_token.clone(),
+            status:"LAN Skin Configured (Unverified in-game)",
+        };
+        *host=Some(HostSession{session,profile_id:profile_uuid,skin_service_root:credentials.skin_service_root});
+        Ok(response)
+    }).await.map_err(|e|format!("LAN skin start worker failed: {e}"))?
 }
 
 fn cleanup_managed_lan_configs(profile_ids: &HashSet<Uuid>) -> Result<(),String> {
@@ -211,17 +224,20 @@ pub fn shutdown_lan_skin(state: &LanSkinState) {
 }
 
 #[tauri::command]
-pub fn lan_skin_stop_session(state: tauri::State<'_,std::sync::Arc<LanSkinState>>) -> Result<(),String> {
-    let mut profile_ids=HashSet::new();
-    if let Some(active)=state.host.lock().map_err(|_|"LAN skin state unavailable")?.take() {
-        profile_ids.insert(active.profile_id);
-        active.session.stop_session();
-    }
-    for (instance,session) in state.guests.lock().map_err(|_|"LAN skin state unavailable")?.drain() {
-        let _=instance;
-        profile_ids.insert(session.profile_id);
-    }
-    cleanup_managed_lan_configs(&profile_ids)
+pub async fn lan_skin_stop_session(state: tauri::State<'_,std::sync::Arc<LanSkinState>>) -> Result<(),String> {
+    let shared=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut profile_ids=HashSet::new();
+        if let Some(active)=shared.host.lock().map_err(|_|"LAN skin state unavailable")?.take() {
+            profile_ids.insert(active.profile_id);
+            active.session.stop_session();
+        }
+        for (instance,session) in shared.guests.lock().map_err(|_|"LAN skin state unavailable")?.drain() {
+            let _=instance;
+            profile_ids.insert(session.profile_id);
+        }
+        cleanup_managed_lan_configs(&profile_ids)
+    }).await.map_err(|e|format!("LAN skin stop worker failed: {e}"))?
 }
 
 fn parse_service_address(root:&str)->Result<SocketAddr,String> {
@@ -266,44 +282,47 @@ fn join_skin_service(root:&str,token:&str,profile:&OfflineProfile)->Result<Strin
 }
 
 #[tauri::command]
-pub fn lan_skin_join_and_upload(
+pub async fn lan_skin_join_and_upload(
     state: tauri::State<'_,std::sync::Arc<LanSkinState>>,
     skin_service_root:String,
     session_token:String,
     profile_id:String,
     instance_id:String,
 ) -> Result<LanSkinJoinReceipt,String> {
-    let profile_uuid=Uuid::parse_str(&profile_id).map_err(|_|"Invalid profile ID")?;
-    let instance_uuid=Uuid::parse_str(&instance_id).map_err(|_|"Invalid instance ID")?;
-    let store=super::open_store().map_err(|e|e.to_string())?;
-    let profile=store.get_profile(profile_uuid).map_err(|e|e.to_string())?.ok_or("Offline profile not found")?;
-    let instance=store.get_instance(instance_uuid).map_err(|e|e.to_string())?.ok_or("Instance not found")?;
-    if instance.profile_id!=profile_uuid || instance.loader.kind!=LoaderKind::Forge
-        || !matches!(instance.minecraft_version.as_str(),"1.16.5"|"1.20.1") {
-        return Err("Guest LAN skin sync requires the selected profile's Forge 1.16.5 or 1.20.1 instance".into());
-    }
-    validate_skin_service_root(&skin_service_root).map_err(|e|e.to_string())?;
-    let _guard=SKIN_LOCK.lock().map_err(|_|"Skin lock unavailable")?;
-    let library=open_library()?;
-    library.validate_foundation_profile(&profile).map_err(|e|e.to_string())?;
-    let selection=library.selection(profile_uuid,Some(instance_uuid))
-        .or_else(||library.selection(profile_uuid,None))
-        .ok_or("Select a local skin before Join & Sync Skin")?;
-    let png=library.export_png(selection.skin_id).map_err(|e|e.to_string())?;
-    let peer_id=join_skin_service(&skin_service_root,&session_token,&profile)?;
-    let upload=upload_lan_skin(
-        Some(&skin_service_root),Some(&session_token),Some(&peer_id),
-        &profile.username,&selection.model,&png
-    ).map_err(|e|format!("Guest skin upload failed: {e}"))?;
-    if upload!=Some(201) { return Err("LAN Skin service did not confirm the PNG upload".into()); }
-    state.guests.lock().map_err(|_|"LAN skin state unavailable")?.insert(instance_uuid,GuestSession{
-        profile_id:profile_uuid,skin_service_root:skin_service_root.clone(),
-        peer_id:peer_id.clone()
-    });
-    Ok(LanSkinJoinReceipt{
-        peer_id,skin_service_root,
-        status:"LAN Skin Configured (Unverified in-game)",
-    })
+    let shared=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile_uuid=Uuid::parse_str(&profile_id).map_err(|_|"Invalid profile ID")?;
+        let instance_uuid=Uuid::parse_str(&instance_id).map_err(|_|"Invalid instance ID")?;
+        let store=super::open_store().map_err(|e|e.to_string())?;
+        let profile=store.get_profile(profile_uuid).map_err(|e|e.to_string())?.ok_or("Offline profile not found")?;
+        let instance=store.get_instance(instance_uuid).map_err(|e|e.to_string())?.ok_or("Instance not found")?;
+        if instance.profile_id!=profile_uuid || instance.loader.kind!=LoaderKind::Forge
+            || !matches!(instance.minecraft_version.as_str(),"1.16.5"|"1.20.1") {
+            return Err("Guest LAN skin sync requires the selected profile's Forge 1.16.5 or 1.20.1 instance".into());
+        }
+        validate_skin_service_root(&skin_service_root).map_err(|e|e.to_string())?;
+        let _guard=SKIN_LOCK.lock().map_err(|_|"Skin lock unavailable")?;
+        let library=open_library()?;
+        library.validate_foundation_profile(&profile).map_err(|e|e.to_string())?;
+        let selection=library.selection(profile_uuid,Some(instance_uuid))
+            .or_else(||library.selection(profile_uuid,None))
+            .ok_or("Select a local skin before Join & Sync Skin")?;
+        let png=library.export_png(selection.skin_id).map_err(|e|e.to_string())?;
+        let peer_id=join_skin_service(&skin_service_root,&session_token,&profile)?;
+        let upload=upload_lan_skin(
+            Some(&skin_service_root),Some(&session_token),Some(&peer_id),
+            &profile.username,&selection.model,&png
+        ).map_err(|e|format!("Guest skin upload failed: {e}"))?;
+        if upload!=Some(201) { return Err("LAN Skin service did not confirm the PNG upload".into()); }
+        shared.guests.lock().map_err(|_|"LAN skin state unavailable")?.insert(instance_uuid,GuestSession{
+            profile_id:profile_uuid,skin_service_root:skin_service_root.clone(),
+            peer_id:peer_id.clone()
+        });
+        Ok(LanSkinJoinReceipt{
+            peer_id,skin_service_root,
+            status:"LAN Skin Configured (Unverified in-game)",
+        })
+    }).await.map_err(|e|format!("LAN skin join worker failed: {e}"))?
 }
 
 /// Keep an existing managed Forge config synchronized even when the pinned provider

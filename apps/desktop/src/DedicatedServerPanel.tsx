@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { canBackupWorld, canEditServerConfig, canRestoreBackup, d001Warning, processDiagnosis, isDedicatedProcessState } from './dedicatedServerState';
 import { dedicatedServer, subscribeDedicatedServerEvents, type DedicatedProcessState, type DedicatedServerManifest, type DedicatedServerBackup, type DedicatedServerPlayer, type DedicatedServerLog, type DedicatedImportProgress } from './backend';
@@ -16,11 +16,39 @@ function errorCode(error: unknown) {
   const code = value.match(/[A-Z][A-Z0-9_]{3,}:/)?.[0]?.slice(0,-1);
   return code ? `${code} — ${codeHelp[code] ?? value.slice(value.indexOf(':')+1).trim()}` : value;
 }
+type ConsoleHandle = { ready:boolean; afterSequence:number; append:(items:DedicatedServerLog[])=>void };
+const DedicatedServerConsole = memo(function DedicatedServerConsole({serverId,running,busy,onSend,handle}:{serverId:string;running:boolean;busy:boolean;onSend:(value:string)=>void;handle:ConsoleHandle}) {
+  const [logs,setLogs]=useState<DedicatedServerLog[]>([]);
+  const [command,setCommand]=useState('');
+  const [following,setFollowing]=useState(true);
+  const consoleRef=useRef<HTMLPreElement|null>(null);
+  const autoScrollRef=useRef(true);
+  const append=useCallback((items:DedicatedServerLog[])=>{
+    const fresh=items.filter(item=>item.sequence>handle.afterSequence);
+    if(!fresh.length)return;
+    handle.afterSequence=Math.max(handle.afterSequence,...fresh.map(item=>item.sequence));
+    setLogs(old=>[...old,...fresh].slice(-400));
+  },[handle]);
+  useEffect(()=>{
+    let active=true;handle.ready=false;handle.afterSequence=0;handle.append=append;setLogs([]);
+    void dedicatedServer.logs(serverId).then(initial=>{if(!active)return;const bounded=initial.slice(-400);setLogs(bounded);handle.afterSequence=bounded.at(-1)?.sequence??0;handle.ready=true;}).catch(()=>{if(active)handle.ready=true;});
+    return()=>{active=false;handle.ready=false;handle.append=()=>{};};
+  },[serverId,handle,append]);
+  useEffect(()=>{const el=consoleRef.current;if(el&&autoScrollRef.current)el.scrollTop=el.scrollHeight;},[logs]);
+  const send=()=>{const value=command.trim();if(!value||!running||busy)return;onSend(value);setCommand('');};
+  return <section className="panel-sub"><h3>Live Console</h3>
+    <pre ref={consoleRef} className="logbox" aria-label="Dedicated server console" onScroll={e=>{const el=e.currentTarget;autoScrollRef.current=el.scrollHeight-el.scrollTop-el.clientHeight<48;setFollowing(autoScrollRef.current);}}>{logs.map(log=>`[${log.stream}] ${log.line}`).join('\\n')||'Chưa có log.'}</pre>
+    <div className="form-row"><input aria-label="Server console command" value={command} disabled={!running} onChange={e=>setCommand(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&running&&command.trim())send();}} placeholder="say hello"/>
+    <button disabled={!running||busy||!command.trim()} onClick={send}>Send</button>
+    {!following&&<button onClick={()=>{autoScrollRef.current=true;setFollowing(true);const el=consoleRef.current;if(el)el.scrollTop=el.scrollHeight;}}>Cuộn xuống cuối</button>}
+    <button onClick={()=>setLogs([])}>Xóa khung xem</button></div>
+    <p className="muted">Giữ tối đa 400 dòng cuối; chỉ nhận delta log mới; tự cuộn dừng khi kéo lên.</p></section>;
+});
+
 export default function DedicatedServerPanel() {
   const [servers,setServers]=useState<DedicatedServerManifest[]>([]);
   const [serverId,setServerId]=useState('');
   const [status,setStatus]=useState<DedicatedProcessState>('Stopped');
-  const [logs,setLogs]=useState<DedicatedServerLog[]>([]);
   const [players,setPlayers]=useState<DedicatedServerPlayer[]>([]);
   const [backups,setBackups]=useState<DedicatedServerBackup[]>([]);
   const [details,setDetails]=useState<{java_17_available:boolean}|null>(null);
@@ -28,7 +56,6 @@ export default function DedicatedServerPanel() {
   const [newId,setNewId]=useState('');
   const [displayName,setDisplayName]=useState('');
   const [progress,setProgress]=useState<DedicatedImportProgress|null>(null);
-  const [command,setCommand]=useState('');
   const [backupName,setBackupName]=useState('backup');
   const [bind,setBind]=useState('127.0.0.1');
   const [trustedLan,setTrustedLan]=useState(false);
@@ -39,6 +66,11 @@ export default function DedicatedServerPanel() {
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
+  const pollInFlightRef=useRef(false);
+  const pollSequenceRef=useRef(0);
+  const consoleHandleRef=useRef<ConsoleHandle>({ready:false,afterSequence:0,append:()=>{}});
+  const statusRef=useRef<DedicatedProcessState>(status);
+  statusRef.current=status;
 
   const selected=useMemo(()=>servers.find(s=>s.server_id===serverId),[servers,serverId]);
   const stopped=canEditServerConfig(status);
@@ -50,20 +82,57 @@ export default function DedicatedServerPanel() {
     if(!serverId && values.length) setServerId(values[0].server_id);
   },[serverId]);
   const refreshSelected=useCallback(async()=>{
-    if(!serverId) return;
-    const [s,l,p,b,d]=await Promise.all([
-      dedicatedServer.status(serverId),dedicatedServer.logs(serverId),dedicatedServer.players(serverId),
-      dedicatedServer.backups(serverId),dedicatedServer.details(serverId)
-    ]);
-    setStatus(s.state); setLogs(l.slice(-500)); setPlayers(p); setBackups(b); setDetails(d);
+    if(!serverId || pollInFlightRef.current) return;
+    pollInFlightRef.current=true;
+    try {
+      const [s,p,b,d]=await Promise.all([
+        dedicatedServer.status(serverId),dedicatedServer.players(serverId),
+        dedicatedServer.backups(serverId),dedicatedServer.details(serverId)
+      ]);
+      setStatus(old=>old===s.state?old:s.state);
+      setPlayers(old=>JSON.stringify(old)===JSON.stringify(p)?old:p);
+      setBackups(old=>JSON.stringify(old)===JSON.stringify(b)?old:b);
+      setDetails(old=>JSON.stringify(old)===JSON.stringify(d)?old:d);
+    } finally { pollInFlightRef.current=false; }
   },[serverId]);
   useEffect(()=>{ void refreshServers().catch(e=>setError(errorCode(e))); },[]);
   useEffect(()=>{ if(serverId) void refreshSelected().catch(e=>setError(errorCode(e))); },[serverId,refreshSelected]);
   useEffect(()=>{
-    let active=true;
-    const timer=window.setInterval(()=>{ if(active && serverId) void refreshSelected().catch(e=>setError(errorCode(e))); },2500);
-    return ()=>{active=false;window.clearInterval(timer);};
-  },[serverId,refreshSelected]);
+    if(!serverId) return;
+    const sequence=++pollSequenceRef.current;
+    let disposed=false;
+    let timer:number|undefined;
+    const current=()=>!disposed && pollSequenceRef.current===sequence;
+    const delayFor=(state:DedicatedProcessState)=>state==='Running'?2500:state==='Stopped'?10000:5000;
+    const schedule=(delay:number)=>{if(current()&&!document.hidden&&timer===undefined)timer=window.setTimeout(()=>{timer=undefined;void poll();},delay);};
+    const poll=async()=>{
+      if(!current()||document.hidden)return;
+      if(pollInFlightRef.current){schedule(100);return;}
+      pollInFlightRef.current=true;
+      let nextDelay=delayFor(statusRef.current);
+      try{
+        const [next,playersNow,backupsNow,detailsNow]=await Promise.all([
+          dedicatedServer.status(serverId),dedicatedServer.players(serverId),
+          dedicatedServer.backups(serverId),dedicatedServer.details(serverId)
+        ]);
+        nextDelay=delayFor(next.state);
+        const ch=consoleHandleRef.current;
+        const delta=ch.ready?await dedicatedServer.logsSince(serverId,ch.afterSequence):null;
+        if(current()&&!document.hidden){
+          setStatus(old=>old===next.state?old:next.state);
+          setPlayers(old=>JSON.stringify(old)===JSON.stringify(playersNow)?old:playersNow);
+          setBackups(old=>JSON.stringify(old)===JSON.stringify(backupsNow)?old:backupsNow);
+          setDetails(old=>JSON.stringify(old)===JSON.stringify(detailsNow)?old:detailsNow);
+          if(delta){if(delta.logs.length)ch.append(delta.logs);ch.afterSequence=Math.max(ch.afterSequence,delta.next_sequence);}
+        }
+      }catch(e){if(current()&&!document.hidden)setError(errorCode(e));}
+      finally{pollInFlightRef.current=false;if(current()&&!document.hidden)schedule(nextDelay);}
+    };
+    const onVisibility=()=>{if(document.hidden){if(timer!==undefined)window.clearTimeout(timer);timer=undefined;}else if(current()&&timer===undefined)schedule(0);};
+    document.addEventListener('visibilitychange',onVisibility);
+    schedule(2500);
+    return()=>{disposed=true;if(pollSequenceRef.current===sequence)pollSequenceRef.current++;if(timer!==undefined)window.clearTimeout(timer);document.removeEventListener('visibilitychange',onVisibility);};
+  },[serverId]);
   useEffect(()=>{
     let unsubscribe:(()=>void)|undefined;
     let active=true;
@@ -78,7 +147,7 @@ export default function DedicatedServerPanel() {
         const next=payload.to ?? payload.state;
         if(isDedicatedProcessState(next)) setStatus(next);
       } else if(name==='server:log') {
-        setLogs(old=>[...old,{stream:payload.stream,line:payload.line}].slice(-500));
+        // Console reads incremental sequence-based log deltas.
       } else if(name==='server:startup-ready') {
         setStatus('Running'); setMessage('Server đã báo startup-ready.');
       } else if(name==='server:crashed') setStatus('Crashed');
@@ -90,12 +159,16 @@ export default function DedicatedServerPanel() {
     return ()=>{active=false;unsubscribe?.();};
   },[serverId,newId]);
 
-  const run=async(action:()=>Promise<unknown>)=>{
+  const run=useCallback(async(action:()=>Promise<unknown>)=>{
     setBusy(true);setError('');setMessage('');
     try { await action(); if(serverId) await refreshSelected(); await refreshServers(); }
     catch(e){setError(errorCode(e));}
     finally{setBusy(false);}
-  };
+  },[serverId,refreshSelected,refreshServers]);
+  const sendConsoleCommand=useCallback((value:string)=>run(async()=>{
+    if(/^\\/?stop$/i.test(value)) throw new Error('STOP_COMMAND_RESERVED: dùng nút Graceful Stop để gọi stop_gracefully(), không gửi lệnh stop trong console.');
+    await dedicatedServer.command(serverId,value);
+  }),[run,serverId]);
   const chooseZip=async()=>{
     const value=await open({multiple:false,filters:[{name:'Minecraft Server Pack',extensions:['zip']}]});
     if(typeof value==='string') setArchive(value);
@@ -104,11 +177,6 @@ export default function DedicatedServerPanel() {
     if(!archive || !newId.trim() || !displayName.trim()) throw new Error('Nhập ZIP, server ID và tên server.');
     const result=await dedicatedServer.importPack(archive,newId.trim(),displayName.trim());
     setServerId(result.manifest.server_id);setProgress(null);setMessage('Import server pack hoàn tất.');
-  });
-  const send=()=>run(async()=>{
-    const value=command.trim();
-    if(/^\/?stop$/i.test(value)) throw new Error('STOP_COMMAND_RESERVED: dùng nút Graceful Stop để gọi stop_gracefully(), không gửi lệnh stop trong console.');
-    await dedicatedServer.command(serverId,value);setCommand('');
   });
   const saveConfig=()=>run(()=>dedicatedServer.updateConfig(serverId,{bind,port,trustedLan,viewDistance,simulationDistance,onlineMode}));
   const createBackup=()=>run(()=>dedicatedServer.createBackup(serverId,backupName));
@@ -126,7 +194,7 @@ export default function DedicatedServerPanel() {
     <section className="panel-sub">
       <h3>Import Server Pack ZIP</h3>
       <div className="form-row"><input aria-label="Server pack ZIP" value={archive} readOnly placeholder="Chọn file server pack .zip"/><button onClick={()=>void chooseZip()}>Browse ZIP</button></div>
-      <div className="form-row"><label>Server ID<input value={newId} onChange={e=>setNewId(e.target.value)} placeholder="my-forge-server" maxLength={64}/></label><label>Display name<input value={displayName} onChange={e=>setDisplayName(e.target.value)} placeholder="My Forge Server" maxLength={128}/></label></div>
+      <div className="form-row"><label className="field-label">Server ID<input value={newId} onChange={e=>setNewId(e.target.value)} placeholder="my-forge-server" maxLength={64}/></label><label className="field-label">Display name<input value={displayName} onChange={e=>setDisplayName(e.target.value)} placeholder="My Forge Server" maxLength={128}/></label></div>
       <button className="primary" disabled={busy || !archive || !newId.trim() || !displayName.trim()} onClick={()=>void importPack()}>Import server pack</button>
       {progress && <div><p>{progress.stage}: {progress.entries_processed}/{progress.total_entries} entries · {progress.bytes_extracted.toLocaleString()} bytes</p><progress max={progress.total_entries || 1} value={progress.total_entries ? progress.entries_processed : 0}/></div>}
       <p className="muted">Lỗi import hiển thị mã gốc: INVALID_SERVER_PACK, UNSAFE_ARCHIVE_ENTRY, JAVA_17_NOT_FOUND, JAVA_VERSION_MISMATCH, FORGE_LAUNCHER_NOT_FOUND.</p>
@@ -135,7 +203,7 @@ export default function DedicatedServerPanel() {
       <h3>Server instance</h3>
       <div className="form-row"><select aria-label="Dedicated server" value={serverId} onChange={e=>setServerId(e.target.value)}><option value="">Chọn dedicated server</option>{servers.map(s=><option key={s.server_id} value={s.server_id}>{s.display_name} · {s.server_id}</option>)}</select>
         <span className={`chip state-${status.toLowerCase()}`}>{status}</span></div>
-      {selected && <div className="item"><strong>{selected.display_name}</strong><span>Minecraft {selected.minecraft_version} · {selected.loader}</span><span>Java 17: {details?.java_17_available ? 'available' : 'not found'}</span></div>}
+      {selected && <div className="item"><strong>{selected.display_name}</strong><span>Minecraft {selected.minecraft_version} · {selected.loader}</span><span>Java 17: {details?.java_17_checked ? (details.java_17_available ? 'available' : 'not found') : 'not checked'}</span><button disabled={busy} onClick={()=>void run(async()=>{const available=await dedicatedServer.discoverJava17();setDetails(old=>old?{...old,java_17_available:available,java_17_checked:true}:old);})}>Kiểm tra Java 17</button></div>}
       <div className="form-row">
         <button className="primary" disabled={!serverId || busy || !stopped} onClick={()=>void run(()=>dedicatedServer.start(serverId))}>Start</button>
         <button disabled={!serverId || busy || !(running || status==='Starting')} onClick={()=>void run(()=>dedicatedServer.stop(serverId))}>Graceful Stop</button>
@@ -156,12 +224,7 @@ export default function DedicatedServerPanel() {
       <button disabled={!serverId || busy || !stopped} onClick={()=>void saveConfig()}>Save config</button>
       {!stopped && <p className="muted">Khóa chỉnh sửa cấu hình khi server không ở trạng thái Stopped.</p>}
     </section>
-    <section className="panel-sub">
-      <h3>Live Console</h3>
-      <pre className="logbox" aria-label="Dedicated server console">{logs.slice(-500).map(l=>`[${l.stream}] ${l.line}`).join('\n') || 'Chưa có log.'}</pre>
-      <div className="form-row"><input aria-label="Server console command" value={command} disabled={!running} onChange={e=>setCommand(e.target.value)} onKeyDown={e=>{if(e.key==='Enter' && running && command.trim()) void send();}} placeholder="say hello"/><button disabled={!running || busy || !command.trim()} onClick={()=>void send()}>Send</button></div>
-      <p className="muted">Tối đa 500 dòng hiển thị. Lệnh stop hoặc /stop bị chặn; dùng Graceful Stop.</p>
-    </section>
+    <DedicatedServerConsole serverId={serverId} running={running} busy={busy} onSend={sendConsoleCommand} handle={consoleHandleRef.current}/>
     <section className="panel-sub">
       <h3>Players</h3>
       {players.length ? players.map(player=><div className="item" key={player.uuid}><strong>{player.username ?? '(username unavailable)'}</strong><span className="mono">{player.uuid}</span></div>) : <p className="muted">Không có metadata player hoặc server chưa ghi nhận người chơi.</p>}

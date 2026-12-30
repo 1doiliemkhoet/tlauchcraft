@@ -110,16 +110,18 @@ fn event_detail(app:&AppHandle,instance:Uuid,phase:&str,key:&str,details:Value){
     }));
 }
 #[tauri::command]
-pub fn instance_create_vanilla(req:NewVanillaInstance)->Result<GameInstance,String>{
-    let profile=id(&req.profile_id)?;
-    if db()?.get_profile(profile).map_err(|e|e.to_string())?.is_none(){
-        return Err("Persisted offline profile not found".into())
-    }
-    let instance=GameInstance::new(req.name,req.version,LoaderSpec{kind:LoaderKind::Vanilla,version:None},profile)
-       .map_err(|e|e.to_string())?;
-    let mut store=db()?;
-    store.create_instance(&instance).map_err(|e|e.to_string())?;
-    Ok(instance)
+pub async fn instance_create_vanilla(req:NewVanillaInstance)->Result<GameInstance,String>{
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile=id(&req.profile_id)?;
+        if db()?.get_profile(profile).map_err(|e|e.to_string())?.is_none(){
+            return Err("Persisted offline profile not found".into())
+        }
+        let instance=GameInstance::new(req.name,req.version,LoaderSpec{kind:LoaderKind::Vanilla,version:None},profile)
+           .map_err(|e|e.to_string())?;
+        let mut store=db()?;
+        store.create_instance(&instance).map_err(|e|e.to_string())?;
+        Ok(instance)
+    }).await.map_err(|e|format!("Instance create worker failed: {e}"))?
 }
 /// Removing an instance always preserves its private data (including saves)
 /// in app-local deleted-instances/<uuid>, allowing manual recovery. The original
@@ -327,38 +329,41 @@ fn install_work(app:AppHandle,uuid:Uuid,cancel:Arc<AtomicBool>)->Result<(),Strin
     Ok(())
 }
 #[tauri::command]
-pub fn game_install(app:AppHandle,state:State<'_,Arc<GameState>>,instance_id:String)->Result<String,String>{
-    let uuid=id(&instance_id)?;
-    let i=find_instance(uuid)?;
-    if !matches!(&i.loader.kind,LoaderKind::Vanilla){
-        return Err("Forge/modpacks must use the verified Forge publisher".into());
-    }
-    root(&i)?;
-    if !matches!(&i.state,InstanceState::Empty|InstanceState::Failed|InstanceState::Cancelled|InstanceState::NeedsAction){
-        return Err(format!("Cannot install instance in state {:?}",i.state))
-    }
-    let mut installs=state.installs.lock().map_err(|_|"Install lock poisoned")?;
-    if installs.contains_key(&uuid){return Err("Install already in progress".into())}
-    update_state(uuid,InstanceState::Planned)?;
-    clear_error(uuid);
-    let cancelled=Arc::new(AtomicBool::new(false));
-    installs.insert(uuid,cancelled.clone());
-    drop(installs);
-    let worker=state.inner().clone();
+pub async fn game_install(app:AppHandle,state:State<'_,Arc<GameState>>,instance_id:String)->Result<String,String>{
+    let shared=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let outcome=install_work(app.clone(),uuid,cancelled.clone());
-        if let Err(ref e)=outcome {
-            let status=if cancelled.load(Ordering::Relaxed) || e=="Install cancelled"{
-                InstanceState::Cancelled
-            }else{InstanceState::Failed};
-            let is_cancelled=matches!(&status,InstanceState::Cancelled);
-            save_error(uuid,e);
-            let _=update_state(uuid,status);
-            event(&app,uuid,if is_cancelled{"cancelled"}else{"failed"},e);
+        let uuid=id(&instance_id)?;
+        let i=find_instance(uuid)?;
+        if !matches!(&i.loader.kind,LoaderKind::Vanilla){
+            return Err("Forge/modpacks must use the verified Forge publisher".into());
         }
-        if let Ok(mut tasks)=worker.installs.lock(){tasks.remove(&uuid);}
-    });
-    Ok(instance_id)
+        root(&i)?;
+        if !matches!(&i.state,InstanceState::Empty|InstanceState::Failed|InstanceState::Cancelled|InstanceState::NeedsAction){
+            return Err(format!("Cannot install instance in state {:?}",i.state))
+        }
+        let mut installs=shared.installs.lock().map_err(|_|"Install lock poisoned")?;
+        if installs.contains_key(&uuid){return Err("Install already in progress".into())}
+        update_state(uuid,InstanceState::Planned)?;
+        clear_error(uuid);
+        let cancelled=Arc::new(AtomicBool::new(false));
+        installs.insert(uuid,cancelled.clone());
+        drop(installs);
+        let worker=shared.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let outcome=install_work(app.clone(),uuid,cancelled.clone());
+            if let Err(ref e)=outcome {
+                let status=if cancelled.load(Ordering::Relaxed) || e=="Install cancelled"{
+                    InstanceState::Cancelled
+                }else{InstanceState::Failed};
+                let is_cancelled=matches!(&status,InstanceState::Cancelled);
+                save_error(uuid,e);
+                let _=update_state(uuid,status);
+                event(&app,uuid,if is_cancelled{"cancelled"}else{"failed"},e);
+            }
+            if let Ok(mut tasks)=worker.installs.lock(){tasks.remove(&uuid);}
+        });
+        Ok(instance_id)
+    }).await.map_err(|e|format!("Install setup worker failed: {e}"))?
 }
 #[tauri::command]
 pub fn game_cancel(state:State<'_,Arc<GameState>>,instance_id:String)->Result<(),String>{
@@ -369,40 +374,41 @@ pub fn game_cancel(state:State<'_,Arc<GameState>>,instance_id:String)->Result<()
     Ok(())
 }
 #[tauri::command]
-pub fn game_status(state:State<'_,Arc<GameState>>,instance_id:String)->Result<GameStatus,String>{
-    let uuid=id(&instance_id)?;
-    let mut i=find_instance(uuid)?;
-    let installing=state.installs.lock().map_err(|_|"Install lock poisoned")?.contains_key(&uuid);
-    // Forge crash recovery is distinct from Vanilla's interrupted install worker:
-    // never downgrade an atomic-published VERIFYING intent before rehashing.
-    if !installing && i.loader.kind==LoaderKind::Forge && i.state==InstanceState::Verifying {
-        match reconcile_published_forge(&i) {
-            Ok(true)=>{clear_error(uuid);i=find_instance(uuid)?;},
-            Ok(false)=>{},
-            Err(err)=>save_error(uuid,&format!("Forge publish recovery blocked: {err}"))
+pub async fn game_status(state:State<'_,Arc<GameState>>,instance_id:String)->Result<GameStatus,String>{
+    let shared=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let uuid=id(&instance_id)?;
+        let mut i=find_instance(uuid)?;
+        let installing=shared.installs.lock().map_err(|_|"Install lock poisoned")?.contains_key(&uuid);
+        if !installing && i.loader.kind==LoaderKind::Forge && i.state==InstanceState::Verifying {
+            match reconcile_published_forge(&i) {
+                Ok(true)=>{clear_error(uuid);i=find_instance(uuid)?;},
+                Ok(false)=>{},
+                Err(err)=>save_error(uuid,&format!("Forge publish recovery blocked: {err}"))
+            }
         }
-    }
-    if !installing && matches!(&i.state,InstanceState::Planned|InstanceState::Downloading|InstanceState::Verifying)
-        && !(i.loader.kind==LoaderKind::Forge && i.state==InstanceState::Verifying) {
-        let reason="Install worker was interrupted by a launcher restart; retry install to resume verification";
-        save_error(uuid,reason);
-        update_state(uuid,InstanceState::Failed)?;
-        i=find_instance(uuid)?;
-    }
-    let mut children=state.children.lock().map_err(|_|"Process lock poisoned")?;
-    let mut pid=None;
-    let mut process_state="not_running".to_owned();
-    if let Some(child)=children.get_mut(&uuid) {
-        match child.try_wait() {
-            Ok(Some(result))=>{
-                process_state=if result.success(){"exited"}else{"crashed"}.into();
-                children.remove(&uuid);
-            },
-            Ok(None)=>{pid=Some(child.id());process_state="running".into();},
-            Err(e)=>return Err(format!("Process status failed: {e}"))
+        if !installing && matches!(&i.state,InstanceState::Planned|InstanceState::Downloading|InstanceState::Verifying)
+            && !(i.loader.kind==LoaderKind::Forge && i.state==InstanceState::Verifying) {
+            let reason="Install worker was interrupted by a launcher restart; retry install to resume verification";
+            save_error(uuid,reason);
+            update_state(uuid,InstanceState::Failed)?;
+            i=find_instance(uuid)?;
         }
-    }
-    Ok(GameStatus{instance_id,install_state:i.state,installing,pid,process_state,last_error:read_error(uuid)})
+        let mut children=shared.children.lock().map_err(|_|"Process lock poisoned")?;
+        let mut pid=None;
+        let mut process_state="not_running".to_owned();
+        if let Some(child)=children.get_mut(&uuid) {
+            match child.try_wait() {
+                Ok(Some(result))=>{
+                    process_state=if result.success(){"exited"}else{"crashed"}.into();
+                    children.remove(&uuid);
+                },
+                Ok(None)=>{pid=Some(child.id());process_state="running".into();},
+                Err(e)=>return Err(format!("Process status failed: {e}"))
+            }
+        }
+        Ok(GameStatus{instance_id,install_state:i.state,installing,pid,process_state,last_error:read_error(uuid)})
+    }).await.map_err(|e|format!("Game status worker failed: {e}"))?
 }
 fn installed_metadata(dir:&Path)->Result<(Value,PathBuf),String>{
     let meta=dir.join("vanilla-install.json");
@@ -593,21 +599,24 @@ fn launch_work(
         termination_state:"running"})
 }
 #[tauri::command]
-pub fn game_stop(app:AppHandle,state:State<'_,Arc<GameState>>,instance_id:String)->Result<(),String>{
-    let uuid=id(&instance_id)?;
-    let mut children=state.children.lock().map_err(|_|"Process lock poisoned")?;
-    let mut child=children.remove(&uuid).ok_or("No launcher-owned Minecraft process")?;
-    if child.try_wait().map_err(|e|e.to_string())?.is_none(){
-        child.kill().map_err(|e|e.to_string())?;
-        child.wait().map_err(|e|e.to_string())?;
-    }
-    let _=app.emit("game-exited",json!({
-      "contract_version":1,"operation_id":instance_id,
-      "instance_id":uuid.to_string(),"timestamp":chrono::Utc::now().to_rfc3339(),
-      "phase":"stopped","message_key":"Launcher-owned Java process terminated",
-      "details":{},"percent":null
-    }));
-    Ok(())
+pub async fn game_stop(app:AppHandle,state:State<'_,Arc<GameState>>,instance_id:String)->Result<(),String>{
+    let shared=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let uuid=id(&instance_id)?;
+        let mut children=shared.children.lock().map_err(|_|"Process lock poisoned")?;
+        let mut child=children.remove(&uuid).ok_or("No launcher-owned Minecraft process")?;
+        if child.try_wait().map_err(|e|e.to_string())?.is_none(){
+            child.kill().map_err(|e|e.to_string())?;
+            child.wait().map_err(|e|e.to_string())?;
+        }
+        let _=app.emit("game-exited",json!({
+          "contract_version":1,"operation_id":instance_id,
+          "instance_id":uuid.to_string(),"timestamp":chrono::Utc::now().to_rfc3339(),
+          "phase":"stopped","message_key":"Launcher-owned Java process terminated",
+          "details":{},"percent":null
+        }));
+        Ok(())
+    }).await.map_err(|e|format!("Game stop worker failed: {e}"))?
 }
 
 /// Commit one NEW Forge instance after an opaque Control-approved processor
