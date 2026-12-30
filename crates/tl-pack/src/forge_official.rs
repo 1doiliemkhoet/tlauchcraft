@@ -367,6 +367,42 @@ fn send_forge_maven_request(
     }
 }
 
+fn create_unique_forge_part(parent: &Path, target: &Path) -> Result<(PathBuf, File), String> {
+    let stem = target.file_name().ok_or("verified download target has no filename")?.to_string_lossy();
+    for _ in 0..256 {
+        let seq = FORGE_PART_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{stem}.{}-{seq}.part", std::process::id()));
+        match OpenOptions::new().create_new(true).write(true).open(&candidate) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("could not allocate unique Forge .part file".into())
+}
+
+fn replace_forge_cache_file(part: &Path, target: &Path) -> Result<(), String> {
+    if let Ok(metadata) = fs::symlink_metadata(target) {
+        if metadata.permissions().readonly() {
+            let mut permissions = metadata.permissions();
+            permissions.set_readonly(false);
+            fs::set_permissions(target, permissions).map_err(|e| e.to_string())?;
+        }
+    }
+    for attempt in 0..5 {
+        match fs::rename(part, target) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let transient = error.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(error.raw_os_error(), Some(5 | 32));
+                if !transient || attempt == 4 { return Err(error.to_string()); }
+                thread::sleep(Duration::from_millis(25 * (1 << attempt)));
+            }
+        }
+    }
+    unreachable!()
+}
+
 /// Describe an official Maven response without dumping bodies or credentials.
 fn forge_maven_response_diagnostic(
     url: &str,
@@ -429,131 +465,68 @@ fn fetch_verified(
     }
     metrics.record_cache(crate::metrics::ImportPhase::Download, false);
 
-    // The request helper tries IPv4 for Forge Maven 404/timeout. This outer retry
-    // is only for transient 5xx/429 or transport failures; 404 is deterministic.
-    let mut reply = None;
+    // Each attempt covers connect, response body, checksum, and publish. A truncated body
+    // is a retryable transport failure; once IPv4 succeeds, the session preference is sticky.
+    let parent = target.parent().ok_or("invalid verified cache parent")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    no_symlink(parent)?;
     for attempt in 0..3 {
         if cancelled.load(Ordering::SeqCst) {
             return Err("official Forge install cancelled".into());
         }
-        match send_forge_maven_request(client, ipv4_client, prefer_ipv4, url) {
-            Ok(response) => {
-                let status = response.status();
-                let content_length = response.content_length();
-                if status == reqwest::StatusCode::OK {
-                    if content_length.is_some_and(|length| length == 0 || length > limit) {
-                        return Err(format!(
-                            "{}; invalid_content_length=true",
-                            forge_maven_response_diagnostic(url, status, content_length, limit)
-                        ));
-                    }
-                    reply = Some(response);
-                    break;
-                }
-                let diagnostic =
-                    forge_maven_response_diagnostic(url, status, content_length, limit);
-                if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                    if attempt < 2 {
-                        let delay = Duration::from_millis(250 * (1 << attempt));
-                        eprintln!(
-                            "[forge-maven] {diagnostic} action=retry attempt={} max_attempts=3 delay_ms={}",
-                            attempt + 1,
-                            delay.as_millis()
-                        );
-                        thread::sleep(delay);
-                        continue;
-                    }
-                    return Err(format!(
-                        "{diagnostic}; retries_exhausted=2; hint=temporary official CDN/origin failure, retry installation later"
-                    ));
-                }
+        let attempt_result = (|| -> Result<(), String> {
+            let mut reply = send_forge_maven_request(client, ipv4_client, prefer_ipv4, url)?;
+            let status = reply.status();
+            let content_length = reply.content_length();
+            if status != reqwest::StatusCode::OK {
+                let diagnostic = forge_maven_response_diagnostic(url, status, content_length, limit);
                 if status == reqwest::StatusCode::NOT_FOUND {
-                    let ipv4_note = if parsed.host_str() == Some("maven.minecraftforge.net") {
-                        "; ipv4_fallback=attempted"
-                    } else {
-                        ""
-                    };
-                    return Err(format!(
-                        "{diagnostic}{ipv4_note}; hint=verify the pinned artifact coordinate and official CDN publication"
-                    ));
+                    let note = if parsed.host_str() == Some("maven.minecraftforge.net") { "; ipv4_fallback=attempted" } else { "" };
+                    return Err(format!("{diagnostic}{note}; hint=verify the pinned artifact coordinate and official CDN publication"));
+                }
+                if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    return Err(format!("{diagnostic}; retryable=true"));
                 }
                 return Err(diagnostic);
             }
-            Err(error) => {
-                if attempt < 2 {
-                    let delay = Duration::from_millis(250 * (1 << attempt));
-                    eprintln!(
-                        "[forge-maven] host={} url={} error={} action=retry attempt={} max_attempts=3 delay_ms={}",
-                        parsed.host_str().unwrap_or("unknown"),
-                        url,
-                        error,
-                        attempt + 1,
-                        delay.as_millis()
-                    );
-                    thread::sleep(delay);
-                    continue;
+            if content_length.is_some_and(|length| length == 0 || length > limit) {
+                return Err(format!("{}; invalid_content_length=true", forge_maven_response_diagnostic(url, status, content_length, limit)));
+            }
+            let (temp, mut output) = create_unique_forge_part(parent, target)?;
+            let transfer = (|| -> Result<(), String> {
+                let mut written = 0u64;
+                let mut buf = [0u8; 64 * 1024];
+                loop {
+                    if cancelled.load(Ordering::SeqCst) { return Err("official Forge download cancelled".into()); }
+                    let count = reply.read(&mut buf).map_err(|e| format!("Forge Maven body read failed: {e}"))?;
+                    if count == 0 { break; }
+                    written = written.checked_add(count as u64).ok_or("size overflow")?;
+                    if written > limit { return Err("Forge Maven transfer exceeded file limit".into()); }
+                    output.write_all(&buf[..count]).map_err(|e| e.to_string())?;
                 }
-                return Err(format!(
-                    "Forge Maven request failed: host={} url={} retries_exhausted=2 error={error}",
-                    parsed.host_str().unwrap_or("unknown"),
-                    url
-                ));
+                output.flush().map_err(|e| e.to_string())?;
+                drop(output);
+                verify(&temp, sha1, size, limit)?;
+                replace_forge_cache_file(&temp, target)?;
+                Ok(())
+            })();
+            if transfer.is_err() { let _ = fs::remove_file(&temp); }
+            transfer
+        })();
+        match attempt_result {
+            Ok(()) => return Ok(()),
+            Err(error) if cancelled.load(Ordering::SeqCst) => return Err(error),
+            Err(error) if error.contains("404") || error.contains("NOT_FOUND") => return Err(error),
+            Err(error) if error.contains("IPv4 fallback failed") => return Err(error),
+            Err(error) if attempt < 2 => {
+                let delay = Duration::from_millis(250 * (1 << attempt));
+                eprintln!("[forge-maven] host={} url={} error={} action=retry attempt={} max_attempts=3 delay_ms={}", parsed.host_str().unwrap_or("unknown"), url, error, attempt + 1, delay.as_millis());
+                thread::sleep(delay);
             }
+            Err(error) => return Err(format!("Forge Maven download failed after 3 attempts: {error}")),
         }
     }
-    let mut reply = reply.ok_or_else(|| {
-        format!(
-            "Forge Maven request produced no response: host={} url={}",
-            parsed.host_str().unwrap_or("unknown"),
-            url
-        )
-    })?;
-
-    let parent = target.parent().ok_or("invalid verified cache parent")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    no_symlink(parent)?;
-    let stem = target.file_name().ok_or("verified download target has no filename")?.to_string_lossy();
-    let (temp, mut output) = {
-        let mut created = None;
-        for _ in 0..256 {
-            let seq = FORGE_PART_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let candidate = parent.join(format!(".{stem}.{}-{seq}.part", std::process::id()));
-            match OpenOptions::new().create_new(true).write(true).open(&candidate) {
-                Ok(file) => { created = Some((candidate, file)); break; }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        created.ok_or("could not allocate unique Forge .part file")?
-    };
-    let result = (|| -> Result<(), String> {
-        let mut written = 0u64;
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            if cancelled.load(Ordering::SeqCst) {
-                return Err("official Forge download cancelled".into());
-            }
-            let count = reply.read(&mut buf).map_err(|e| e.to_string())?;
-            if count == 0 {
-                break;
-            }
-            written = written.checked_add(count as u64).ok_or("size overflow")?;
-            if written > limit {
-                return Err("Forge Maven transfer exceeded file limit".into());
-            }
-            output.write_all(&buf[..count]).map_err(|e| e.to_string())?;
-        }
-        output.sync_all().map_err(|e| e.to_string())?;
-        drop(output);
-        verify(&temp, sha1, size, limit)?;
-        fs::rename(&temp, target).map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
-}
+    Err("Forge Maven download retries exhausted".into())
 fn extract_verified_entry(
     installer: &Path,
     name: &str,
