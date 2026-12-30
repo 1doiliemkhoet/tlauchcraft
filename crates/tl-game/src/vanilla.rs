@@ -2,8 +2,8 @@
 //! This module is intentionally explicit about unsupported versions and manual Java selection.
 use crate::metadata::{plan_asset_objects, plan_version, FileRole, PlannedFile};
 use crate::{
-    expand_arguments, game_arguments, install_file, jvm_arguments, main_class, probe_java,
-    required_java, DownloadSpec, Environment, GameError, LaunchConfig,
+    expand_arguments, game_arguments, install_file_with_client, jvm_arguments, main_class,
+    probe_java, required_java, DownloadSpec, Environment, GameError, LaunchConfig,
 };
 use reqwest::blocking::Client;
 use serde_json::Value;
@@ -14,7 +14,10 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -26,6 +29,7 @@ const MAX_JSON_BYTES: u64 = 32 * 1024 * 1024;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
+const MOJANG_DOWNLOAD_WORKERS: usize = 24;
 
 /// Each HTTP stage emits a duration and a fixed approved endpoint label only.
 /// Request URLs (queries, credentials) and response bodies are never logged.
@@ -275,8 +279,12 @@ fn resolve_official_version_inner(version_id: &str) -> Result<Value, GameError> 
     Ok(version)
 }
 
-fn download_one(file: &PlannedFile, cancelled: &AtomicBool) -> Result<(), GameError> {
-    install_file(
+fn download_one(
+    file: &PlannedFile,
+    cancelled: &AtomicBool,
+    client: &Client,
+) -> Result<(), GameError> {
+    install_file_with_client(
         &DownloadSpec {
             url: file.url.clone(),
             expected_sha1: file.sha1.clone(),
@@ -284,7 +292,83 @@ fn download_one(file: &PlannedFile, cancelled: &AtomicBool) -> Result<(), GameEr
             target: file.target.clone(),
         },
         cancelled,
+        client,
     )
+}
+
+/// Download independent Mojang libraries/assets through a bounded worker set.
+/// Each worker shares the same reqwest Client, so HTTP keep-alive and connection pooling
+/// remain effective. Cache-hit SHA-1 checks happen inside those workers in parallel.
+fn run_bounded_downloads<F>(
+    files: &[PlannedFile],
+    max_workers: usize,
+    cancelled: &AtomicBool,
+    download: F,
+) -> Result<(), GameError>
+where
+    F: Fn(&PlannedFile) -> Result<(), GameError> + Sync,
+{
+    if files.is_empty() {
+        return Ok(());
+    }
+    if max_workers == 0 {
+        return Err(GameError::InvalidInput(
+            "Mojang download worker count must be non-zero".into(),
+        ));
+    }
+    let worker_count = max_workers.min(files.len());
+    let next_index = AtomicUsize::new(0);
+    let stop_scheduling = AtomicBool::new(false);
+    let first_error = Mutex::new(None);
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let download = &download;
+            let next_index = &next_index;
+            let stop_scheduling = &stop_scheduling;
+            let first_error = &first_error;
+            scope.spawn(move || loop {
+                if cancelled.load(Ordering::Relaxed) || stop_scheduling.load(Ordering::Relaxed) {
+                    break;
+                }
+                let index = next_index.fetch_add(1, Ordering::Relaxed);
+                let Some(file) = files.get(index) else {
+                    break;
+                };
+                if let Err(error) = download(file) {
+                    stop_scheduling.store(true, Ordering::SeqCst);
+                    let mut slot = first_error
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if slot.is_none() {
+                        *slot = Some(error);
+                    }
+                    break;
+                }
+            });
+        }
+    });
+
+    if let Some(error) = first_error
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        return Err(error);
+    }
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(GameError::Cancelled);
+    }
+    Ok(())
+}
+
+fn create_mojang_download_client() -> Result<Client, GameError> {
+    Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(MOJANG_DOWNLOAD_WORKERS)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| GameError::NetworkFailure(error.to_string()))
 }
 
 #[derive(Debug, Clone)]
@@ -336,28 +420,27 @@ pub fn install_vanilla(
         "[vanilla-native] selected_arch={} native_archives_planned={}",
         env.arch, native_count
     );
-    let mut natives = Vec::with_capacity(native_count);
-    for file in &files {
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(GameError::Cancelled);
-        }
-        download_one(file, cancelled)?;
-        if file.role == FileRole::NativeArchive {
-            natives.push(file.target.clone());
-        }
-    }
+    // Construct one client for the entire Mojang install. Parallel file downloads and
+    // cache verification reuse this connection pool for libraries, natives and index JSON.
+    let download_client = create_mojang_download_client()?;
+    run_bounded_downloads(&files, MOJANG_DOWNLOAD_WORKERS, cancelled, |file| {
+        download_one(file, cancelled, &download_client)
+    })?;
+
+    let natives = files
+        .iter()
+        .filter(|file| file.role == FileRole::NativeArchive)
+        .map(|file| file.target.clone())
+        .collect::<Vec<_>>();
     let index = files
         .iter()
-        .find(|f| f.role == FileRole::AssetIndex)
+        .find(|file| file.role == FileRole::AssetIndex)
         .ok_or_else(|| GameError::InvalidInput("asset index missing".into()))?;
     let meta: Value = serde_json::from_slice(&fs::read(&index.target)?)?;
     let objects = plan_asset_objects(&meta, root)?;
-    for obj in &objects {
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(GameError::Cancelled);
-        }
-        download_one(obj, cancelled)?;
-    }
+    run_bounded_downloads(&objects, MOJANG_DOWNLOAD_WORKERS, cancelled, |object| {
+        download_one(object, cancelled, &download_client)
+    })?;
     Ok(VanillaInstall {
         version: version.clone(),
         downloaded_files: files.len() + objects.len(),
@@ -1101,6 +1184,56 @@ mod tests {
         let error =
             run_native_manifest_fixture(root.path(), &serde_json::json!([missing]).to_string());
         assert!(error.contains("does not exist"), "{error}");
+    }
+
+    #[test]
+    fn mojang_download_worker_pool_is_bounded_and_runs_in_parallel() {
+        let files = (0..48)
+            .map(|index| PlannedFile {
+                role: FileRole::Library,
+                url: format!("https://libraries.minecraft.net/{index}/fixture.jar"),
+                sha1: format!("{index:040x}"),
+                size: Some(1),
+                target: PathBuf::from(format!("libraries/{index}/fixture.jar")),
+            })
+            .collect::<Vec<_>>();
+        let active = AtomicUsize::new(0);
+        let maximum = AtomicUsize::new(0);
+        let cancelled = AtomicBool::new(false);
+
+        run_bounded_downloads(&files, 24, &cancelled, |_file| {
+            let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+            maximum.fetch_max(current, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(10));
+            active.fetch_sub(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(maximum.load(Ordering::SeqCst) <= 24);
+        assert!(maximum.load(Ordering::SeqCst) >= 2);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn mojang_download_worker_pool_honors_cancelled_flag() {
+        let files = (0..8)
+            .map(|index| PlannedFile {
+                role: FileRole::AssetObject,
+                url: "https://resources.download.minecraft.net/00/fixture".into(),
+                sha1: "0".repeat(40),
+                size: Some(1),
+                target: PathBuf::from(format!("assets/objects/{index}/fixture")),
+            })
+            .collect::<Vec<_>>();
+        let cancelled = AtomicBool::new(true);
+        let invoked = AtomicUsize::new(0);
+        let result = run_bounded_downloads(&files, 24, &cancelled, |_file| {
+            invoked.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        assert!(matches!(result, Err(GameError::Cancelled)));
+        assert_eq!(invoked.load(Ordering::SeqCst), 0);
     }
 
     #[test]

@@ -4,6 +4,7 @@ pub mod foundation;
 pub mod metadata;
 pub mod vanilla;
 pub mod vanilla_evidence;
+use reqwest::blocking::Client;
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 use std::{
@@ -12,7 +13,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -344,26 +345,200 @@ fn check_sha1(path: &Path, expected: &str, size: Option<u64>) -> Result<(), Game
     }
     Ok(())
 }
-/// Reject symlink components before writing to a launcher-managed destination.
+/// Unique process-local sequence for downloader temporary files.
+static DOWNLOAD_PART_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(windows)]
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x0400 != 0
+}
+#[cfg(not(windows))]
+fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
+    false
+}
+
+/// Reject symlink/reparse ancestors before reading or writing a managed path.
 fn ensure_no_symlink_ancestors(path: &Path) -> Result<(), GameError> {
     for component in path.ancestors() {
-        if component.is_symlink() {
-            return Err(GameError::InvalidInput(format!(
-                "symlink path rejected: {}",
-                component.display()
-            )));
+        match fs::symlink_metadata(component) {
+            Ok(metadata) if metadata.file_type().is_symlink() || is_reparse_point(&metadata) => {
+                return Err(GameError::InvalidInput(format!(
+                    "symlink/reparse path rejected: {}",
+                    component.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(GameError::Io(error)),
         }
     }
     Ok(())
 }
+
+/// Only files below the application-owned cache/mojang subtree may be repaired in place.
+/// User-selected files outside this subtree retain the original preserve-on-conflict policy.
+fn is_internal_mojang_cache(path: &Path) -> bool {
+    let components = path
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(value) => Some(value.to_string_lossy()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    components
+        .windows(2)
+        .any(|pair| pair[0].eq_ignore_ascii_case("cache") && pair[1].eq_ignore_ascii_case("mojang"))
+}
+
+/// Verify an existing target without following links. A corrupt file under cache/mojang
+/// is treated as a miss so a verified replacement can be downloaded; elsewhere it is fatal.
+fn verify_existing_download_destination(
+    target: &Path,
+    expected_sha1: &str,
+    expected_size: Option<u64>,
+) -> Result<bool, GameError> {
+    let metadata = match fs::symlink_metadata(target) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(GameError::Io(error)),
+    };
+    if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
+        return Err(GameError::InvalidInput(format!(
+            "download destination is a symlink/reparse point: {}",
+            target.display()
+        )));
+    }
+    if !metadata.is_file() {
+        return Err(GameError::IntegrityMismatch(format!(
+            "download destination is occupied by a non-file: {}",
+            target.display()
+        )));
+    }
+    match check_sha1(target, expected_sha1, expected_size) {
+        Ok(()) => Ok(true),
+        Err(error) if is_internal_mojang_cache(target) => {
+            eprintln!(
+                "[mojang-cache] invalid existing object; verified replacement will be downloaded path={} reason={}",
+                target.display(),
+                error
+            );
+            Ok(false)
+        }
+        Err(error) => Err(GameError::IntegrityMismatch(format!(
+            "destination occupied but failed manifest SHA-1/size verification at {}: {error}",
+            target.display()
+        ))),
+    }
+}
+
+/// Allocate a unique exclusive .part file. PID + monotonic sequence prevents workers from
+/// selecting the same name; create_new also safely handles stale files and PID reuse.
+fn create_unique_download_part(
+    parent: &Path,
+    target: &Path,
+) -> Result<(PathBuf, fs::File), GameError> {
+    let stem = target
+        .file_name()
+        .ok_or_else(|| GameError::InvalidInput("target has no filename".into()))?
+        .to_string_lossy();
+    for _ in 0..256 {
+        let sequence = DOWNLOAD_PART_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let part = parent.join(format!(".{stem}.{}-{sequence}.part", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)
+        {
+            Ok(file) => return Ok((part, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(GameError::Io(error)),
+        }
+    }
+    Err(GameError::NetworkFailure(
+        "could not allocate a unique download staging file".into(),
+    ))
+}
+
+/// Commit only verified bytes. Internal Mojang cache files are atomically replaced using
+/// rename after a fresh link/type check. Outside the cache, publish is no-clobber and an
+/// occupied destination is accepted only when it independently matches the manifest.
+fn commit_download_part(
+    part: &Path,
+    target: &Path,
+    expected_sha1: &str,
+    expected_size: Option<u64>,
+) -> Result<(), GameError> {
+    ensure_no_symlink_ancestors(target)?;
+    if is_internal_mojang_cache(target) {
+        match fs::symlink_metadata(target) {
+            Ok(metadata)
+                if metadata.file_type().is_symlink()
+                    || is_reparse_point(&metadata)
+                    || !metadata.is_file() =>
+            {
+                return Err(GameError::InvalidInput(format!(
+                    "Mojang cache destination is not a regular file: {}",
+                    target.display()
+                )));
+            }
+            Ok(_) | Err(_) => {}
+        }
+        fs::rename(part, target)?;
+        check_sha1(target, expected_sha1, expected_size)?;
+        return Ok(());
+    }
+
+    match fs::hard_link(part, target) {
+        Ok(()) => {
+            fs::remove_file(part)?;
+            Ok(())
+        }
+        Err(link_error) => {
+            match verify_existing_download_destination(target, expected_sha1, expected_size) {
+                Ok(true) => {
+                    fs::remove_file(part)?;
+                    Ok(())
+                }
+                Ok(false) => Err(GameError::Io(link_error)),
+                Err(error) => {
+                    let _ = fs::remove_file(part);
+                    Err(error)
+                }
+            }
+        }
+    }
+}
+
+fn download_http_client() -> Result<Client, GameError> {
+    Client::builder()
+        .timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(32)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| GameError::NetworkFailure(error.to_string()))
+}
+
+/// Compatibility entry point. Batch installs must use install_file_with_client so all
+/// requests share one HTTP connection pool and keep-alive state.
 pub fn install_file(spec: &DownloadSpec, cancelled: &AtomicBool) -> Result<(), GameError> {
+    let client = download_http_client()?;
+    install_file_with_client(spec, cancelled, &client)
+}
+
+/// Download one manifest-pinned Mojang artifact through a caller-owned shared HTTP client.
+pub(crate) fn install_file_with_client(
+    spec: &DownloadSpec,
+    cancelled: &AtomicBool,
+    agent: &Client,
+) -> Result<(), GameError> {
     if !spec.url.starts_with("https://") || spec.url.contains('@') || spec.url.contains('#') {
         return Err(GameError::InvalidInput(
             "only HTTPS URLs without credentials/fragments are allowed".into(),
         ));
     }
-    let parsed =
-        reqwest::Url::parse(&spec.url).map_err(|e| GameError::InvalidInput(e.to_string()))?;
+    let parsed = reqwest::Url::parse(&spec.url)
+        .map_err(|error| GameError::InvalidInput(error.to_string()))?;
     let trusted = matches!(
         parsed.host_str(),
         Some(
@@ -379,8 +554,7 @@ pub fn install_file(spec: &DownloadSpec, cancelled: &AtomicBool) -> Result<(), G
         return Err(GameError::InvalidInput("unapproved download origin".into()));
     }
     ensure_no_symlink_ancestors(&spec.target)?;
-    if spec.target.is_file()
-        && check_sha1(&spec.target, &spec.expected_sha1, spec.expected_size).is_ok()
+    if verify_existing_download_destination(&spec.target, &spec.expected_sha1, spec.expected_size)?
     {
         return Ok(());
     }
@@ -392,23 +566,9 @@ pub fn install_file(spec: &DownloadSpec, cancelled: &AtomicBool) -> Result<(), G
         .parent()
         .ok_or_else(|| GameError::InvalidInput("target has no parent".into()))?;
     fs::create_dir_all(parent)?;
-    // A unique temporary name avoids clobbering another download in the same directory.
-    let stem = spec
-        .target
-        .file_name()
-        .ok_or_else(|| GameError::InvalidInput("target has no filename".into()))?
-        .to_string_lossy();
-    let part = parent.join(format!(".{stem}.{}.part", std::process::id()));
-    if part.exists() {
-        return Err(GameError::InvalidInput(
-            "a download staging file already exists; refusing to overwrite".into(),
-        ));
-    }
-    let agent = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(90))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| GameError::NetworkFailure(e.to_string()))?;
+    ensure_no_symlink_ancestors(parent)?;
+
+    let mut part_to_cleanup: Option<PathBuf> = None;
     let operation = (|| -> Result<(), GameError> {
         for attempt in 0..3 {
             if cancelled.load(Ordering::Relaxed) {
@@ -417,33 +577,31 @@ pub fn install_file(spec: &DownloadSpec, cancelled: &AtomicBool) -> Result<(), G
             let response = agent.get(&spec.url).send();
             match response {
                 Ok(mut response) if response.status() == reqwest::StatusCode::OK => {
-                    let mut output = fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&part)?;
+                    let (part, mut output) = create_unique_download_part(parent, &spec.target)?;
+                    part_to_cleanup = Some(part.clone());
                     let mut buffer = [0u8; 64 * 1024];
                     loop {
                         if cancelled.load(Ordering::Relaxed) {
                             return Err(GameError::Cancelled);
                         }
-                        let n = response
+                        let count = response
                             .read(&mut buffer)
-                            .map_err(|e| GameError::NetworkFailure(e.to_string()))?;
-                        if n == 0 {
+                            .map_err(|error| GameError::NetworkFailure(error.to_string()))?;
+                        if count == 0 {
                             break;
                         }
-                        output.write_all(&buffer[..n])?;
+                        output.write_all(&buffer[..count])?;
                     }
                     output.sync_all()?;
+                    drop(output);
                     check_sha1(&part, &spec.expected_sha1, spec.expected_size)?;
-                    if spec.target.exists() {
-                        // Preserve preexisting (possibly user-owned) files; repair must be explicitly approved.
-                        return Err(GameError::IntegrityMismatch(format!(
-                            "destination occupied: {}",
-                            spec.target.display()
-                        )));
-                    }
-                    fs::rename(&part, &spec.target)?;
+                    commit_download_part(
+                        &part,
+                        &spec.target,
+                        &spec.expected_sha1,
+                        spec.expected_size,
+                    )?;
+                    part_to_cleanup = None;
                     return Ok(());
                 }
                 Ok(response)
@@ -453,7 +611,7 @@ pub fn install_file(spec: &DownloadSpec, cancelled: &AtomicBool) -> Result<(), G
                     return Err(GameError::NetworkFailure(format!(
                         "HTTP {}",
                         response.status()
-                    )))
+                    )));
                 }
                 Ok(_) | Err(_) => {
                     if attempt < 2 {
@@ -464,8 +622,8 @@ pub fn install_file(spec: &DownloadSpec, cancelled: &AtomicBool) -> Result<(), G
         }
         Err(GameError::NetworkFailure("retries exhausted".into()))
     })();
-    if part.exists() {
-        let _ = fs::remove_file(&part);
+    if let Some(part) = part_to_cleanup {
+        let _ = fs::remove_file(part);
     }
     operation
 }
@@ -852,6 +1010,98 @@ mod tests {
         assert!(check_sha1(&target, &expected, Some(5)).is_ok());
         assert!(check_sha1(&target, &expected, Some(4)).is_err());
     }
+
+    #[test]
+    fn occupied_destination_matching_manifest_is_accepted_as_cache_hit() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("asset-object");
+        let part = dir.path().join(".fresh.part");
+        let bytes = b"manifest matching cache bytes";
+        fs::write(&target, bytes).unwrap();
+        fs::write(&part, b"verified incoming bytes").unwrap();
+        let expected = format!("{:x}", Sha1::digest(bytes));
+
+        commit_download_part(&part, &target, &expected, Some(bytes.len() as u64)).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn corrupt_internal_mojang_cache_is_atomically_replaced_after_verification() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir
+            .path()
+            .join("cache")
+            .join("mojang")
+            .join("assets")
+            .join("objects")
+            .join("ab")
+            .join("abcdef");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, b"corrupt cache data").unwrap();
+        let part = target.with_extension("part");
+        let bytes = b"verified replacement bytes";
+        fs::write(&part, bytes).unwrap();
+        let expected = format!("{:x}", Sha1::digest(bytes));
+
+        assert!(!verify_existing_download_destination(
+            &target,
+            &expected,
+            Some(bytes.len() as u64)
+        )
+        .unwrap());
+        commit_download_part(&part, &target, &expected, Some(bytes.len() as u64)).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn wrong_sha_in_non_cache_destination_is_rejected_and_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("user-data.bin");
+        let part = dir.path().join(".incoming.part");
+        fs::write(&target, b"user-owned bytes").unwrap();
+        fs::write(&part, b"expected bytes!!").unwrap();
+        let expected = format!("{:x}", Sha1::digest(b"expected bytes!!"));
+
+        let error = commit_download_part(&part, &target, &expected, Some(16)).unwrap_err();
+        assert!(matches!(error, GameError::IntegrityMismatch(_)), "{error}");
+        assert_eq!(fs::read(&target).unwrap(), b"user-owned bytes");
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn concurrent_download_workers_allocate_distinct_exclusive_part_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().to_path_buf();
+        let target = parent.join("same-object");
+        let count = 32;
+        let paths = std::thread::scope(|scope| {
+            let handles = (0..count)
+                .map(|_| {
+                    let parent = parent.clone();
+                    let target = target.clone();
+                    scope.spawn(move || {
+                        let (part, file) = create_unique_download_part(&parent, &target).unwrap();
+                        file.sync_all().unwrap();
+                        part
+                    })
+                })
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let unique = paths.iter().collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(), count);
+        for path in paths {
+            fs::remove_file(path).unwrap();
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlink_ancestor_rejected() {

@@ -2,7 +2,10 @@
 //! URLs are taken from official metadata; caller must still validate origin before download.
 use crate::{asset_object_path, libraries, Environment, GameError};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileRole {
@@ -205,24 +208,44 @@ pub fn plan_asset_objects(index: &Value, root: &Path) -> Result<Vec<PlannedFile>
         .get("objects")
         .and_then(Value::as_object)
         .ok_or_else(|| GameError::InvalidInput("asset index objects missing".into()))?;
-    let mut result = Vec::new();
+    // Multiple logical asset names can reference the same content-addressed object.
+    // Deduplicate before concurrent downloads so only one worker owns each target.
+    let mut unique = BTreeMap::<String, PlannedFile>::new();
     for asset in objects.values() {
-        let sha1 = text(asset, "hash")?;
-        let target = asset_object_path(root, sha1)?;
+        let sha1 = text(asset, "hash")?.to_ascii_lowercase();
+        let target = asset_object_path(root, &sha1)?;
+        let size = asset.get("size").and_then(Value::as_u64);
         let url = format!(
             "https://resources.download.minecraft.net/{}/{}",
             &sha1[..2],
             sha1
         );
-        result.push(PlannedFile {
-            role: FileRole::AssetObject,
-            url,
-            sha1: sha1.into(),
-            size: asset.get("size").and_then(Value::as_u64),
-            target,
-        });
+        match unique.entry(sha1.clone()) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(PlannedFile {
+                    role: FileRole::AssetObject,
+                    url,
+                    sha1,
+                    size,
+                    target,
+                });
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                let existing = entry.get_mut();
+                if let (Some(previous), Some(current)) = (existing.size, size) {
+                    if previous != current {
+                        return Err(GameError::InvalidInput(format!(
+                            "conflicting sizes for Mojang asset SHA-1 {}",
+                            existing.sha1
+                        )));
+                    }
+                } else if existing.size.is_none() {
+                    existing.size = size;
+                }
+            }
+        }
     }
-    Ok(result)
+    Ok(unique.into_values().collect())
 }
 
 #[cfg(test)]
@@ -421,5 +444,31 @@ mod tests {
             p[0].url,
             format!("https://resources.download.minecraft.net/01/{id}")
         );
+    }
+
+    #[test]
+    fn repeated_asset_hashes_are_deduplicated_and_conflicting_sizes_rejected() {
+        let first = "0123456789abcdef0123456789abcdef01234567";
+        let second = "abcdef0123456789abcdef0123456789abcdef01";
+        let plan = plan_asset_objects(
+            &json!({"objects":{
+                "sounds/a.ogg":{"hash":first,"size":17},
+                "sounds/b.ogg":{"hash":first,"size":17},
+                "textures/c.png":{"hash":second,"size":29}
+            }}),
+            Path::new("/tmp/mc"),
+        )
+        .unwrap();
+        assert_eq!(plan.len(), 2);
+        assert_ne!(plan[0].target, plan[1].target);
+
+        let conflict = plan_asset_objects(
+            &json!({"objects":{
+                "sounds/a.ogg":{"hash":first,"size":17},
+                "sounds/b.ogg":{"hash":first,"size":18}
+            }}),
+            Path::new("/tmp/mc"),
+        );
+        assert!(conflict.is_err());
     }
 }

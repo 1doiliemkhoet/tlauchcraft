@@ -14,7 +14,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Mutex,
+    },
 };
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
@@ -60,16 +63,33 @@ struct LocalLoader {
     name: String,
 }
 
+#[cfg(windows)]
+fn is_import_reparse_point(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x0400 != 0
+}
+#[cfg(not(windows))]
+fn is_import_reparse_point(_metadata: &fs::Metadata) -> bool {
+    false
+}
+
 fn no_symlink_ancestors(path: &Path) -> Result<(), String> {
     if !path.is_absolute() {
         return Err("Import path must be absolute".into());
     }
     for ancestor in path.ancestors() {
-        if fs::symlink_metadata(ancestor).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(format!(
-                "Unsafe link/reparse point inside imported profile or private staging at: {}",
-                ancestor.display()
-            ));
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata)
+                if metadata.file_type().is_symlink() || is_import_reparse_point(&metadata) =>
+            {
+                return Err(format!(
+                    "Unsafe link/reparse point inside imported profile or private staging at: {}",
+                    ancestor.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
         }
     }
     Ok(())
@@ -766,6 +786,385 @@ fn expected_to_owned(expected: (u64, &str, &str)) -> (u64, String, String) {
     )
 }
 
+const LOCAL_IMPORT_WORKERS: usize = 24;
+const MAX_LOCAL_MOJANG_OBJECTS: usize = 100_000;
+static LOCAL_OBJECT_PART_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Bounded, deterministic parallel map for local file hashing/copy. On the first error
+/// or cancellation no additional work is scheduled; in-flight operations still check
+/// the shared cancellation flag at their read/write boundaries.
+fn bounded_local_import_map<T, R, F>(
+    items: &[T],
+    max_workers: usize,
+    cancelled: &AtomicBool,
+    operation: F,
+) -> Result<Vec<R>, String>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> Result<R, String> + Sync,
+{
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    if max_workers == 0 {
+        return Err("local import worker count must be non-zero".into());
+    }
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let results = Mutex::new((0..items.len()).map(|_| None).collect::<Vec<Option<R>>>());
+    let first_error = Mutex::new(None::<String>);
+    let workers = max_workers.min(items.len());
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let next = &next;
+            let stop = &stop;
+            let results = &results;
+            let first_error = &first_error;
+            let operation = &operation;
+            scope.spawn(move || loop {
+                if cancelled.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(index) else {
+                    break;
+                };
+                match operation(item) {
+                    Ok(value) => {
+                        let mut slots = results
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        slots[index] = Some(value);
+                    }
+                    Err(error) => {
+                        stop.store(true, Ordering::SeqCst);
+                        let mut slot = first_error
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if slot.is_none() {
+                            *slot = Some(error);
+                        }
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    if let Some(error) = first_error
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        return Err(error);
+    }
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("Local import cancelled".into());
+    }
+    results
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .into_iter()
+        .map(|slot| slot.ok_or_else(|| "local import worker did not complete an item".into()))
+        .collect()
+}
+
+fn observed_sha1_regular_file(path: &Path) -> Result<(u64, String), String> {
+    no_symlink_ancestors(path)?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.file_type().is_file() {
+        return Err(format!(
+            "Mojang asset object is not a regular file: {}",
+            path.display()
+        ));
+    }
+    let mut input = File::open(path).map_err(|error| error.to_string())?;
+    let mut digest = Sha1::new();
+    let mut total = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = input.read(&mut buffer).map_err(|error| error.to_string())?;
+        if count == 0 {
+            break;
+        }
+        total = total
+            .checked_add(count as u64)
+            .ok_or("Mojang asset object size overflow")?;
+        if total > metadata.len() {
+            return Err("Mojang asset object changed while hashing".into());
+        }
+        digest.update(&buffer[..count]);
+    }
+    if total != metadata.len() {
+        return Err("Mojang asset object changed size while hashing".into());
+    }
+    Ok((total, format!("{:x}", digest.finalize())))
+}
+
+fn mojang_asset_hash_name(name: &str, prefix: &str) -> bool {
+    name.len() == 40
+        && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && prefix.len() == 2
+        && name[..2].eq_ignore_ascii_case(prefix)
+}
+
+/// Locate CurseForge's shared Install/assets/objects sibling without assuming a fixed
+/// number of parent directories (Profiles may be relocated under any Instances path).
+fn find_curseforge_install_objects(installed_profile: &Path) -> Result<Option<PathBuf>, String> {
+    for ancestor in installed_profile.ancestors() {
+        let candidate = ancestor.join("Install").join("assets").join("objects");
+        match fs::symlink_metadata(&candidate) {
+            Ok(metadata) => {
+                no_symlink_ancestors(&candidate)?;
+                if !metadata.file_type().is_dir() {
+                    return Err(format!(
+                        "CurseForge Install/assets/objects is not a regular directory: {}",
+                        candidate.display()
+                    ));
+                }
+                return Ok(Some(candidate));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(None)
+}
+
+/// Inventory only the standard Mojang content-addressed layout: objects/<2-hex>/<40-hex>.
+/// Any symlink/reparse or special entry invalidates the source rather than escaping it.
+fn collect_curseforge_mojang_objects(
+    objects_root: &Path,
+    cache_objects_root: &Path,
+) -> Result<Vec<(PathBuf, PathBuf, String)>, String> {
+    no_symlink_ancestors(objects_root)?;
+    let mut objects = Vec::new();
+    for prefix_entry in fs::read_dir(objects_root).map_err(|error| error.to_string())? {
+        let prefix_entry = prefix_entry.map_err(|error| error.to_string())?;
+        let prefix_path = prefix_entry.path();
+        let prefix_metadata =
+            fs::symlink_metadata(&prefix_path).map_err(|error| error.to_string())?;
+        if prefix_metadata.file_type().is_symlink()
+            || is_import_reparse_point(&prefix_metadata)
+            || !prefix_metadata.file_type().is_dir()
+        {
+            return Err(format!(
+                "Unsafe CurseForge Mojang object prefix entry: {}",
+                prefix_path.display()
+            ));
+        }
+        let prefix = prefix_entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "Invalid CurseForge Mojang object prefix name")?;
+        if prefix.len() != 2 || !prefix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(format!("Invalid Mojang object prefix directory: {prefix}"));
+        }
+        for object_entry in fs::read_dir(&prefix_path).map_err(|error| error.to_string())? {
+            let object_entry = object_entry.map_err(|error| error.to_string())?;
+            let source = object_entry.path();
+            let metadata = fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
+            if metadata.file_type().is_symlink()
+                || is_import_reparse_point(&metadata)
+                || !metadata.file_type().is_file()
+            {
+                return Err(format!(
+                    "Unsafe CurseForge Mojang object entry: {}",
+                    source.display()
+                ));
+            }
+            let hash = object_entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "Invalid CurseForge Mojang object filename")?
+                .to_ascii_lowercase();
+            if !mojang_asset_hash_name(&hash, &prefix) {
+                return Err(format!(
+                    "Invalid Mojang content-addressed object name: {hash}"
+                ));
+            }
+            let target = cache_objects_root.join(&hash[..2]).join(&hash);
+            objects.push((source, target, hash));
+            if objects.len() > MAX_LOCAL_MOJANG_OBJECTS {
+                return Err("CurseForge Mojang asset object count exceeds safety limit".into());
+            }
+        }
+    }
+    Ok(objects)
+}
+
+fn create_local_object_part(parent: &Path, hash: &str) -> Result<(PathBuf, File), String> {
+    for _ in 0..256 {
+        let sequence = LOCAL_OBJECT_PART_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let part = parent.join(format!(".{hash}.{}-{sequence}.part", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&part) {
+            Ok(file) => return Ok((part, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("Could not allocate unique Mojang asset import staging file".into())
+}
+
+/// Reuse a single local Mojang object. Hash while copying, then publish by atomic rename.
+/// Existing valid cache files are hits; invalid regular cache files are atomically repaired.
+fn import_one_curseforge_mojang_object(
+    source: &Path,
+    target: &Path,
+    expected_sha1: &str,
+    cancelled: &AtomicBool,
+) -> Result<bool, String> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("Local import cancelled".into());
+    }
+    no_symlink_ancestors(source)?;
+    no_symlink_ancestors(target)?;
+    match fs::symlink_metadata(target) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink()
+                || is_import_reparse_point(&metadata)
+                || !metadata.file_type().is_file()
+            {
+                return Err(format!(
+                    "Unsafe Mojang cache object destination: {}",
+                    target.display()
+                ));
+            }
+            if observed_sha1_regular_file(target)?.1 == expected_sha1 {
+                return Ok(false);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+
+    let parent = target
+        .parent()
+        .ok_or("invalid Mojang cache object parent")?;
+    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    no_symlink_ancestors(parent)?;
+    let (part, mut output) = create_local_object_part(parent, expected_sha1)?;
+    let result = (|| -> Result<(), String> {
+        let mut input = File::open(source).map_err(|error| error.to_string())?;
+        let source_before = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
+        if !source_before.file_type().is_file() {
+            return Err("CurseForge Mojang asset source changed type".into());
+        }
+        let mut digest = Sha1::new();
+        let mut total = 0u64;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err("Local import cancelled".into());
+            }
+            let count = input.read(&mut buffer).map_err(|error| error.to_string())?;
+            if count == 0 {
+                break;
+            }
+            total = total
+                .checked_add(count as u64)
+                .ok_or("Mojang asset object size overflow")?;
+            if total > source_before.len() {
+                return Err("CurseForge Mojang asset source grew while copying".into());
+            }
+            digest.update(&buffer[..count]);
+            output
+                .write_all(&buffer[..count])
+                .map_err(|error| error.to_string())?;
+        }
+        output.sync_all().map_err(|error| error.to_string())?;
+        drop(output);
+        if total != source_before.len() || format!("{:x}", digest.finalize()) != expected_sha1 {
+            return Err(format!(
+                "CurseForge Mojang object failed SHA-1/size verification: {}",
+                source.display()
+            ));
+        }
+        let source_after = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
+        if !source_after.file_type().is_file() || source_after.len() != total {
+            return Err("CurseForge Mojang asset source changed during copy".into());
+        }
+        match fs::symlink_metadata(target) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink()
+                    || is_import_reparse_point(&metadata)
+                    || !metadata.file_type().is_file()
+                {
+                    return Err(format!(
+                        "Unsafe Mojang cache object destination: {}",
+                        target.display()
+                    ));
+                }
+                if observed_sha1_regular_file(target)?.1 == expected_sha1 {
+                    fs::remove_file(&part).map_err(|error| error.to_string())?;
+                    return Ok(());
+                }
+                // This is an application-owned cache entry; replace the corrupt object atomically.
+                fs::rename(&part, target).map_err(|error| error.to_string())?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::rename(&part, target).map_err(|error| error.to_string())?;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+        if observed_sha1_regular_file(target)?.1 != expected_sha1 {
+            return Err("Mojang cache object failed post-publish SHA-1 verification".into());
+        }
+        Ok(())
+    })();
+    if part.exists() {
+        let _ = fs::remove_file(&part);
+    }
+    result.map(|()| true)
+}
+
+/// Copy verified Mojang objects from the selected CurseForge app's shared Install cache
+/// into default_data_dir/cache/mojang/assets/objects. Missing source cache is not an error;
+/// the normal launcher downloader will fill objects from Mojang on demand.
+fn reuse_local_curseforge_mojang_assets(
+    installed_profile: &Path,
+    staging: &Path,
+    cancelled: &AtomicBool,
+) -> Result<(usize, usize), String> {
+    let Some(source_root) = find_curseforge_install_objects(installed_profile)? else {
+        return Ok((0, 0));
+    };
+    let instance_root = staging
+        .parent()
+        .ok_or("invalid local import stage parent")?;
+    let data_root = instance_root
+        .parent()
+        .ok_or("invalid application data root for local import")?;
+    let cache_objects_root = data_root
+        .join("cache")
+        .join("mojang")
+        .join("assets")
+        .join("objects");
+    no_symlink_ancestors(&cache_objects_root)?;
+    fs::create_dir_all(&cache_objects_root).map_err(|error| error.to_string())?;
+    no_symlink_ancestors(&cache_objects_root)?;
+
+    let objects = collect_curseforge_mojang_objects(&source_root, &cache_objects_root)?;
+    let outcomes = bounded_local_import_map(
+        &objects,
+        LOCAL_IMPORT_WORKERS,
+        cancelled,
+        |(source, target, hash)| {
+            import_one_curseforge_mojang_object(source, target, hash, cancelled)
+        },
+    )?;
+    let imported = outcomes.iter().filter(|was_copied| **was_copied).count();
+    eprintln!(
+        "[curseforge-import] source=Install/assets/objects objects={} copied={} cache_hits={} workers={}",
+        objects.len(),
+        imported,
+        objects.len().saturating_sub(imported),
+        LOCAL_IMPORT_WORKERS
+    );
+    Ok((objects.len(), imported))
+}
+
 /// Fail-closed selection validation. May be used for UI preflight before any
 /// Forge processor runs; no CurseForge API key is needed.
 fn selection(
@@ -846,14 +1245,26 @@ pub fn stage_installed_curseforge(
     if cancelled.load(Ordering::SeqCst) {
         return Err("Local import cancelled".into());
     }
-    let mut preview = Vec::new();
+
+    // Use the existing CurseForge app's shared Mojang object cache before any later
+    // network install phase. Source and destination are independently link-checked.
+    let _local_asset_reuse =
+        reuse_local_curseforge_mojang_assets(&installed_profile, staging, cancelled)?;
+    // Hash the selected mod JARs concurrently. Result order remains the same as
+    // manifest order, so receipt output stays deterministic.
+    let mod_sources = names
+        .iter()
+        .map(|(_, _, _, name)| installed_profile.join("mods").join(name))
+        .collect::<Vec<_>>();
+    let observed =
+        bounded_local_import_map(&mod_sources, LOCAL_IMPORT_WORKERS, cancelled, |source| {
+            observed_hashes(source)
+        })?;
+    let mut preview = Vec::with_capacity(names.len());
     let mut total = 0u64;
-    for (project_id, file_id, required, name) in &names {
-        if cancelled.load(Ordering::SeqCst) {
-            return Err("Local import cancelled".into());
-        }
-        let source = installed_profile.join("mods").join(name);
-        let (bytes, local_sha1, observed_sha256) = observed_hashes(&source)?;
+    for ((project_id, file_id, required, name), (bytes, local_sha1, observed_sha256)) in
+        names.iter().zip(observed)
+    {
         total = total
             .checked_add(bytes)
             .ok_or("installed pack total size overflow")?;
@@ -879,33 +1290,34 @@ pub fn stage_installed_curseforge(
     } else {
         fs::create_dir(&target_mods).map_err(|e| e.to_string())?;
     }
-    let mut result = Vec::new();
-    for (project_id, file_id, required, name, bytes, local_sha1, observed_sha256) in preview {
-        if cancelled.load(Ordering::SeqCst) {
-            return Err("Local import cancelled; private stage preserved".into());
-        }
-        let target = target_mods.join(&name);
-        no_symlink_ancestors(&target)?;
-        let source = installed_profile.join("mods").join(&name);
-        copy_verified_local_mod(
-            &source,
-            &target,
-            (bytes, &local_sha1, &observed_sha256),
-            cancelled,
-        )
-        .map_err(|error| format!("Local mod changed during copy ({name}): {error}"))?;
-        result.push(VerifiedModReceipt {
-            project_id,
-            file_id,
-            required,
-            relative_path: format!("mods/{name}"),
-            bytes,
-            // For local import this is the OBSERVED hash, not an upstream provider hash.
-            upstream_sha1: local_sha1,
-            observed_sha256,
-        });
-    }
-    Ok(result)
+    let copied = bounded_local_import_map(
+        &preview,
+        LOCAL_IMPORT_WORKERS,
+        cancelled,
+        |(project_id, file_id, required, name, bytes, local_sha1, observed_sha256)| {
+            let target = target_mods.join(name);
+            no_symlink_ancestors(&target)?;
+            let source = installed_profile.join("mods").join(name);
+            copy_verified_local_mod(
+                &source,
+                &target,
+                (*bytes, local_sha1, observed_sha256),
+                cancelled,
+            )
+            .map_err(|error| format!("Local mod changed during copy ({name}): {error}"))?;
+            Ok(VerifiedModReceipt {
+                project_id: *project_id,
+                file_id: *file_id,
+                required: *required,
+                relative_path: format!("mods/{name}"),
+                bytes: *bytes,
+                // For local import this is the OBSERVED hash, not an upstream provider hash.
+                upstream_sha1: local_sha1.clone(),
+                observed_sha256: observed_sha256.clone(),
+            })
+        },
+    )?;
+    Ok(copied)
 }
 
 #[cfg(test)]
@@ -1161,6 +1573,90 @@ mod tests {
         // individual JAR is never trusted as part of the selected profile.
         assert!(observed_hashes(&mod_file).is_err());
     }
+    #[test]
+    fn local_curseforge_mojang_assets_are_reused_into_application_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let curseforge_root = temp.path().join("CurseForge").join("Minecraft");
+        let installed_profile = curseforge_root.join("Instances").join("TestPack");
+        let source_hash = "0123456789abcdef0123456789abcdef01234567";
+        let source = curseforge_root
+            .join("Install")
+            .join("assets")
+            .join("objects")
+            .join(&source_hash[..2])
+            .join(source_hash);
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::create_dir_all(installed_profile.join("mods")).unwrap();
+        let bytes = b"local Mojang asset object";
+        let hash = format!("{:x}", Sha1::digest(bytes));
+        let source_hash = hash.clone();
+        let source = curseforge_root
+            .join("Install")
+            .join("assets")
+            .join("objects")
+            .join(&source_hash[..2])
+            .join(&source_hash);
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, bytes).unwrap();
+
+        let data_root = temp.path().join("launcher-data");
+        let stage = data_root.join("instances").join("local-run.staging");
+        fs::create_dir_all(stage.parent().unwrap()).unwrap();
+        let (objects, imported) = reuse_local_curseforge_mojang_assets(
+            &installed_profile,
+            &stage,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+
+        assert_eq!((objects, imported), (1, 1));
+        let destination = data_root
+            .join("cache")
+            .join("mojang")
+            .join("assets")
+            .join("objects")
+            .join(&hash[..2])
+            .join(&hash);
+        assert_eq!(observed_sha1_regular_file(&destination).unwrap().1, hash);
+        let second = reuse_local_curseforge_mojang_assets(
+            &installed_profile,
+            &stage,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(second, (1, 0), "verified destination should be a cache hit");
+    }
+
+    #[test]
+    fn local_curseforge_mojang_cache_repairs_corrupt_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("CurseForge").join("Minecraft");
+        let installed_profile = root.join("Instances").join("TestPack");
+        let bytes = b"valid local asset bytes";
+        let hash = format!("{:x}", Sha1::digest(bytes));
+        let source = root
+            .join("Install/assets/objects")
+            .join(&hash[..2])
+            .join(&hash);
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, bytes).unwrap();
+
+        let data_root = temp.path().join("launcher-data");
+        let stage = data_root.join("instances").join("local-run.staging");
+        fs::create_dir_all(stage.parent().unwrap()).unwrap();
+        let target = data_root
+            .join("cache/mojang/assets/objects")
+            .join(&hash[..2])
+            .join(&hash);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, b"corrupt").unwrap();
+
+        reuse_local_curseforge_mojang_assets(&installed_profile, &stage, &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(observed_sha1_regular_file(&target).unwrap().1, hash);
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+    }
+
     #[test]
     fn local_mod_copy_hashes_stream_and_verifies_destination() {
         let temp = tempfile::tempdir().unwrap();
