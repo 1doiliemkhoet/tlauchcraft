@@ -4,7 +4,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tl_lan::dedicated::instance::validate_server_id;
 use tl_lan::dedicated::{
     backup_world, build_forge_1201_plan, create_instance, discover_java17,
-    import_server_pack_with_progress, load_managed_server_properties,
+    import_server_pack_with_progress, load_managed_server_properties, resolve_forge_pack_root,
     list_backups, list_instances, list_players, open_instance, restore_world, update_server_properties,
     BackupEntry, DedicatedServerError, DedicatedServerManager,
     DedicatedServerManifest, DedicatedServerPaths, ImportProgress, ManagedServerProperties,
@@ -345,7 +345,8 @@ pub fn server_update_config(app: AppHandle, state: State<'_, ServerOpsState>, se
     managed.online_mode = online_mode;
     managed.view_distance = view_distance;
     managed.simulation_distance = simulation_distance;
-    let backup = update_server_properties(&p.server_pack.join("server.properties"), &managed, &p.backups).map_err(map_core_error)?;
+    let pack_root = resolve_forge_pack_root(&p.server_pack).map_err(map_core_error)?;
+    let backup = update_server_properties(&pack_root.join("server.properties"), &managed, &p.backups).map_err(map_core_error)?;
     Ok(backup.to_string_lossy().into_owned())
 }
 #[tauri::command]
