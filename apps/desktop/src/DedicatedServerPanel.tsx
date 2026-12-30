@@ -166,7 +166,7 @@ export default function DedicatedServerPanel() {
     finally{setBusy(false);}
   },[serverId,refreshSelected,refreshServers]);
   const sendConsoleCommand=useCallback((value:string)=>run(async()=>{
-    if(/^\\/?stop$/i.test(value)) throw new Error('STOP_COMMAND_RESERVED: dùng nút Graceful Stop để gọi stop_gracefully(), không gửi lệnh stop trong console.');
+    if(/^\/?stop$/i.test(value)) throw new Error('STOP_COMMAND_RESERVED: dùng nút Graceful Stop để gọi stop_gracefully(), không gửi lệnh stop trong console.');
     await dedicatedServer.command(serverId,value);
   }),[run,serverId]);
   const chooseZip=async()=>{
