@@ -10,7 +10,10 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::Path,
-    sync::{atomic::{AtomicUsize, Ordering}, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
 };
 
 fn file_sha1(path: &Path) -> Result<(String, u64), GameError> {

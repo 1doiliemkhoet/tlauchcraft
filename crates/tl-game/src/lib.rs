@@ -380,21 +380,36 @@ fn ensure_no_symlink_ancestors(path: &Path) -> Result<(), GameError> {
 /// User-selected files outside this subtree retain the original preserve-on-conflict policy.
 fn is_internal_mojang_cache(path: &Path, allowed_cache_root: Option<&Path>) -> bool {
     use std::path::Component;
-    if path.components().any(|component| matches!(component, Component::ParentDir)) {
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
         return false;
     }
-    let Some(root) = allowed_cache_root else { return false };
-    let Some(root_parent) = root.parent() else { return false };
-    if !root.file_name().is_some_and(|name| name.eq_ignore_ascii_case("mojang"))
-        || !root_parent.file_name().is_some_and(|name| name.eq_ignore_ascii_case("cache"))
+    let Some(root) = allowed_cache_root else {
+        return false;
+    };
+    let Some(root_parent) = root.parent() else {
+        return false;
+    };
+    if !root
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("mojang"))
+        || !root_parent
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("cache"))
         || ensure_no_symlink_ancestors(root).is_err()
     {
         return false;
     }
     let (Ok(canonical_root), Some(parent), Some(filename)) =
         (fs::canonicalize(root), path.parent(), path.file_name())
-    else { return false };
-    let Ok(canonical_parent) = fs::canonicalize(parent) else { return false };
+    else {
+        return false;
+    };
+    let Ok(canonical_parent) = fs::canonicalize(parent) else {
+        return false;
+    };
     filename != "." && canonical_parent.starts_with(canonical_root)
 }
 
@@ -414,7 +429,9 @@ fn replace_cache_file(part: &Path, target: &Path) -> Result<(), GameError> {
             Err(error) => {
                 let transient = error.kind() == std::io::ErrorKind::PermissionDenied
                     || matches!(error.raw_os_error(), Some(5 | 32));
-                if !transient || attempt == 4 { return Err(GameError::Io(error)); }
+                if !transient || attempt == 4 {
+                    return Err(GameError::Io(error));
+                }
                 std::thread::sleep(Duration::from_millis(25 * (1 << attempt)));
             }
         }
@@ -527,7 +544,12 @@ fn commit_download_part(
             Ok(())
         }
         Err(link_error) => {
-            match verify_existing_download_destination(target, expected_sha1, expected_size, allowed_cache_root) {
+            match verify_existing_download_destination(
+                target,
+                expected_sha1,
+                expected_size,
+                allowed_cache_root,
+            ) {
                 Ok(true) => {
                     fs::remove_file(part)?;
                     Ok(())
@@ -589,11 +611,17 @@ pub(crate) fn install_file_with_client(
         return Err(GameError::InvalidInput("unapproved download origin".into()));
     }
     ensure_no_symlink_ancestors(&spec.target)?;
-    if verify_existing_download_destination(&spec.target, &spec.expected_sha1, spec.expected_size, allowed_cache_root)?
-    {
+    if verify_existing_download_destination(
+        &spec.target,
+        &spec.expected_sha1,
+        spec.expected_size,
+        allowed_cache_root,
+    )? {
         return Ok(());
     }
-    if cancelled.load(Ordering::Relaxed) || stop_scheduling.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+    if cancelled.load(Ordering::Relaxed)
+        || stop_scheduling.is_some_and(|stop| stop.load(Ordering::Relaxed))
+    {
         return Err(GameError::Cancelled);
     }
     let parent = spec
@@ -604,41 +632,68 @@ pub(crate) fn install_file_with_client(
     ensure_no_symlink_ancestors(parent)?;
 
     for attempt in 0..3 {
-        if cancelled.load(Ordering::Relaxed) || stop_scheduling.is_some_and(|stop| stop.load(Ordering::Relaxed)) { return Err(GameError::Cancelled); }
+        if cancelled.load(Ordering::Relaxed)
+            || stop_scheduling.is_some_and(|stop| stop.load(Ordering::Relaxed))
+        {
+            return Err(GameError::Cancelled);
+        }
         let mut part_to_cleanup = None;
         let attempt_result = (|| -> Result<(), GameError> {
-            let mut response = agent.get(&spec.url).send()
+            let mut response = agent
+                .get(&spec.url)
+                .send()
                 .map_err(|error| GameError::NetworkFailure(error.to_string()))?;
             if response.status() != reqwest::StatusCode::OK {
                 let status = response.status();
                 if !status.is_server_error() && status.as_u16() != 429 {
                     return Err(GameError::NetworkFailure(format!("HTTP {status}")));
                 }
-                return Err(GameError::NetworkFailure(format!("transient HTTP {status}")));
+                return Err(GameError::NetworkFailure(format!(
+                    "transient HTTP {status}"
+                )));
             }
             let (part, mut output) = create_unique_download_part(parent, &spec.target)?;
             part_to_cleanup = Some(part.clone());
             let mut buffer = [0u8; 64 * 1024];
             loop {
-                if cancelled.load(Ordering::Relaxed) || stop_scheduling.is_some_and(|stop| stop.load(Ordering::Relaxed)) { return Err(GameError::Cancelled); }
-                let count = response.read(&mut buffer)
+                if cancelled.load(Ordering::Relaxed)
+                    || stop_scheduling.is_some_and(|stop| stop.load(Ordering::Relaxed))
+                {
+                    return Err(GameError::Cancelled);
+                }
+                let count = response
+                    .read(&mut buffer)
                     .map_err(|error| GameError::NetworkFailure(error.to_string()))?;
-                if count == 0 { break; }
+                if count == 0 {
+                    break;
+                }
                 output.write_all(&buffer[..count])?;
             }
             output.flush()?;
             drop(output);
             check_sha1(&part, &spec.expected_sha1, spec.expected_size)?;
-            commit_download_part(&part, &spec.target, &spec.expected_sha1, spec.expected_size, allowed_cache_root)?;
+            commit_download_part(
+                &part,
+                &spec.target,
+                &spec.expected_sha1,
+                spec.expected_size,
+                allowed_cache_root,
+            )?;
             part_to_cleanup = None;
             Ok(())
         })();
-        if let Some(part) = part_to_cleanup { let _ = fs::remove_file(part); }
+        if let Some(part) = part_to_cleanup {
+            let _ = fs::remove_file(part);
+        }
         match attempt_result {
             Ok(()) => return Ok(()),
             Err(GameError::Cancelled) => return Err(GameError::Cancelled),
             Err(error) if attempt < 2 => {
-                eprintln!("[mojang-download] retry attempt={} reason={}", attempt + 1, error);
+                eprintln!(
+                    "[mojang-download] retry attempt={} reason={}",
+                    attempt + 1,
+                    error
+                );
                 std::thread::sleep(Duration::from_millis(250 * (1 << attempt)));
             }
             Err(error) => return Err(error),
@@ -1072,7 +1127,14 @@ mod tests {
             Some(&cache_root)
         )
         .unwrap());
-        commit_download_part(&part, &target, &expected, Some(bytes.len() as u64), Some(&cache_root)).unwrap();
+        commit_download_part(
+            &part,
+            &target,
+            &expected,
+            Some(bytes.len() as u64),
+            Some(&cache_root),
+        )
+        .unwrap();
 
         assert_eq!(fs::read(&target).unwrap(), bytes);
         assert!(!part.exists());
@@ -1084,10 +1146,17 @@ mod tests {
         let cache_root = dir.path().join("cache").join("mojang");
         fs::create_dir_all(&cache_root).unwrap();
         let canonical_root = fs::canonicalize(&cache_root).unwrap();
-        let inside = canonical_root.join("assets").join("objects").join("ab").join("object");
+        let inside = canonical_root
+            .join("assets")
+            .join("objects")
+            .join("ab")
+            .join("object");
         let outside = dir.path().join("other").join("object");
         assert!(is_internal_mojang_cache(&inside, Some(&canonical_root)));
-        assert!(!is_internal_mojang_cache(&canonical_root.join("../other/object"), Some(&canonical_root)));
+        assert!(!is_internal_mojang_cache(
+            &canonical_root.join("../other/object"),
+            Some(&canonical_root)
+        ));
         assert!(!is_internal_mojang_cache(&outside, Some(&canonical_root)));
     }
 

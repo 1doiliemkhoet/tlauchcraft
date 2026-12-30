@@ -29,7 +29,8 @@ use tl_loader::{
 };
 use zip::ZipArchive;
 
-const MAX_LIB: u64 = 256 * 1024 * 1024;\nstatic FORGE_PART_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const MAX_LIB: u64 = 256 * 1024 * 1024;
+static FORGE_PART_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 struct ProcessorCacheLock {
     path: PathBuf,
