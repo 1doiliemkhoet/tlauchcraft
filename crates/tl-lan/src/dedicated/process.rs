@@ -539,10 +539,7 @@ mod tests {
             combined_creation_flags(CREATE_NEW_PROCESS_GROUP),
             CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
         );
-        assert_eq!(
-            combined_creation_flags(CREATE_NO_WINDOW),
-            CREATE_NO_WINDOW
-        );
+        assert_eq!(combined_creation_flags(CREATE_NO_WINDOW), CREATE_NO_WINDOW);
     }
 
     #[test]
