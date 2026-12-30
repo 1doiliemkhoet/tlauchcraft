@@ -528,6 +528,8 @@ fn fetch_verified(
         }
     }
     Err("Forge Maven download retries exhausted".into())
+}
+
 fn extract_verified_entry(
     installer: &Path,
     name: &str,
