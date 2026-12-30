@@ -327,7 +327,8 @@ mod tests {
         let backup = tmp.path().join("backups");
         let original = "online-mode=false\r\nserver-ip=127.0.0.1\r\nserver-port=25565\r\nview-distance=8\r\nsimulation-distance=5\r\nenable-command-block=true\r\nsync-chunk-writes=true\r\nlevel-name=world\r\n";
         fs::write(&path, original).unwrap();
-        let result = update_server_properties(&path, &ManagedServerProperties::default(), &backup).unwrap();
+        let result =
+            update_server_properties(&path, &ManagedServerProperties::default(), &backup).unwrap();
         assert!(result.as_os_str().is_empty());
         assert_eq!(fs::read_dir(&backup).unwrap().count(), 0);
         assert_eq!(fs::read_to_string(path).unwrap(), original);
