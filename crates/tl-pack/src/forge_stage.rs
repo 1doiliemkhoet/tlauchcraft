@@ -6,7 +6,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Read,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},\n    sync::Mutex,
 };
 use tl_game::{
     metadata::{plan_asset_objects, plan_version, FileRole},
@@ -114,6 +114,40 @@ fn copy_verified(
 /// Resolve SHA-1-verified native archives AFTER they have been copied from the
 /// shared Mojang cache into this private instance's libraries/. The Windows
 /// extractor deliberately refuses to read archives outside that instance root.
+fn copy_many_verified(
+    tasks: &[(PathBuf, String, String, u64)],
+    stage: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let first_error = Mutex::new(None::<String>);
+    let workers = 8usize.min(tasks.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let next = &next;
+            let stop = &stop;
+            let first_error = &first_error;
+            scope.spawn(move || loop {
+                if cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) { break; }
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some((source, relative, sha1, bytes)) = tasks.get(index) else { break };
+                if let Err(error) = copy_verified(source, stage, relative, sha1, *bytes) {
+                    stop.store(true, Ordering::SeqCst);
+                    let mut slot = first_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if slot.is_none() { *slot = Some(error); }
+                    break;
+                }
+            });
+        }
+    });
+    if let Some(error) = first_error.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        return Err(error);
+    }
+    if cancel.load(Ordering::Relaxed) { return Err("cancelled during parallel Forge stage copy".into()); }
+    Ok(())
+}
+
 fn staged_native_archives(
     cached_archives: &[PathBuf],
     mojang_cache: &Path,
@@ -213,51 +247,32 @@ pub fn assemble_forge_stage(
     let index_json = serde_json::from_slice(&fs::read(&index.target).map_err(|e| e.to_string())?)
         .map_err(|e| format!("Mojang asset index unreadable: {e}"))?;
     let assets = plan_asset_objects(&index_json, mojang_cache).map_err(|e| e.to_string())?;
-    let mut installed = 0usize;
+    let mut minecraft_tasks = Vec::new();
+    let installed = plan.len() + assets.len();
     for entry in plan.iter().chain(&assets) {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled during cache assembly".into());
-        }
-        let relative = entry
-            .target
-            .strip_prefix(mojang_cache)
+        let relative = entry.target.strip_prefix(mojang_cache)
             .map_err(|_| "Minecraft cached path escaped root")?
-            .to_str()
-            .ok_or("invalid cached path encoding")?
+            .to_str().ok_or("invalid cached path encoding")?
             .replace('\\', "/");
-        let expected = entry.size.unwrap_or(
-            fs::metadata(&entry.target)
-                .map_err(|e| e.to_string())?
-                .len(),
-        );
-        copy_verified(&entry.target, stage, &relative, &entry.sha1, expected)?;
-        installed += 1;
+        let expected = entry.size.unwrap_or(fs::metadata(&entry.target).map_err(|e| e.to_string())?.len());
+        minecraft_tasks.push((entry.target.clone(), relative, entry.sha1.clone(), expected));
         if entry.role == FileRole::ClientJar {
             let id = &forge.derived_version_id;
-            if !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
-            {
+            if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b)) {
                 return Err("unsafe derived Forge version identifier".into());
             }
-            // Inherited Forge uses parent Minecraft's official client bytes,
-            // but tl-game plans the selected derived version's client path.
-            let selected = format!("versions/{id}/{id}.jar");
-            copy_verified(&entry.target, stage, &selected, &entry.sha1, expected)?;
+            minecraft_tasks.push((entry.target.clone(), format!("versions/{id}/{id}.jar"), entry.sha1.clone(), expected));
         }
     }
-    for entry in &forge.libraries {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled during Forge library assembly".into());
-        }
-        copy_verified(
-            &entry.path,
-            stage,
-            &format!("libraries/{}", entry.relative_path),
-            &entry.official_sha1,
-            entry.size_bytes,
-        )?;
-    }
+    copy_many_verified(&minecraft_tasks, stage, cancel)?;
+
+    let forge_tasks = forge.libraries.iter().map(|entry| (
+        entry.path.clone(),
+        format!("libraries/{}", entry.relative_path),
+        entry.official_sha1.clone(),
+        entry.size_bytes,
+    )).collect::<Vec<_>>();
+    copy_many_verified(&forge_tasks, stage, cancel)?;
     // The native extractor takes verified official Windows archives and must
     // refuse an occupied target, so existing world/game files are never replaced.
     let natives = stage.join("natives");
