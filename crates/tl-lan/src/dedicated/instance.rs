@@ -293,6 +293,18 @@ mod tests {
         assert!(create_instance(tmp.path(), "server_01", "duplicate").is_err());
     }
     #[test]
+    fn detects_legacy_pack_world_only_when_managed_world_is_empty() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = create_instance(temp.path(), "legacy", "Legacy").unwrap();
+        let legacy = paths.server_pack.join("world");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("level.dat"), b"legacy").unwrap();
+        assert_eq!(detect_legacy_pack_world(&paths).unwrap(), Some(legacy.clone()));
+        fs::write(paths.world.join("level.dat"), b"managed").unwrap();
+        assert_eq!(detect_legacy_pack_world(&paths).unwrap(), None);
+    }
+
+    #[test]
     fn rejects_unsafe_ids() {
         let too_long = "x".repeat(65);
         for id in ["../client", "C:\\server", "", "a/b", too_long.as_str()] {
