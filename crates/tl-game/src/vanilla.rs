@@ -282,7 +282,9 @@ fn resolve_official_version_inner(version_id: &str) -> Result<Value, GameError> 
 fn download_one(
     file: &PlannedFile,
     cancelled: &AtomicBool,
+    stop_scheduling: &AtomicBool,
     client: &Client,
+    allowed_cache_root: Option<&Path>,
 ) -> Result<(), GameError> {
     install_file_with_client(
         &DownloadSpec {
@@ -293,6 +295,8 @@ fn download_one(
         },
         cancelled,
         client,
+        allowed_cache_root,
+        Some(stop_scheduling),
     )
 }
 
@@ -306,7 +310,7 @@ fn run_bounded_downloads<F>(
     download: F,
 ) -> Result<(), GameError>
 where
-    F: Fn(&PlannedFile) -> Result<(), GameError> + Sync,
+    F: Fn(&PlannedFile, &AtomicBool) -> Result<(), GameError> + Sync,
 {
     if files.is_empty() {
         return Ok(());
@@ -335,7 +339,7 @@ where
                 let Some(file) = files.get(index) else {
                     break;
                 };
-                if let Err(error) = download(file) {
+                if let Err(error) = download(file, stop_scheduling) {
                     stop_scheduling.store(true, Ordering::SeqCst);
                     let mut slot = first_error
                         .lock()
@@ -423,8 +427,18 @@ pub fn install_vanilla(
     // Construct one client for the entire Mojang install. Parallel file downloads and
     // cache verification reuse this connection pool for libraries, natives and index JSON.
     let download_client = create_mojang_download_client()?;
-    run_bounded_downloads(&files, MOJANG_DOWNLOAD_WORKERS, cancelled, |file| {
-        download_one(file, cancelled, &download_client)
+    // Only an actual, non-symlink .../cache/mojang root receives repair privileges.
+    let allowed_cache_root = if root.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        None
+    } else if root.file_name().is_some_and(|n| n.eq_ignore_ascii_case("mojang"))
+        && root.parent().and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case("cache"))
+        && root.ancestors().all(|p| fs::symlink_metadata(p).map_or(true, |m| !m.file_type().is_symlink() && !is_reparse_point(&m)))
+    {
+        fs::create_dir_all(root)?;
+        fs::canonicalize(root).ok()
+    } else { None };
+    run_bounded_downloads(&files, MOJANG_DOWNLOAD_WORKERS, cancelled, |file, stop| {
+        download_one(file, cancelled, stop, &download_client, allowed_cache_root.as_deref())
     })?;
 
     let natives = files
@@ -438,8 +452,8 @@ pub fn install_vanilla(
         .ok_or_else(|| GameError::InvalidInput("asset index missing".into()))?;
     let meta: Value = serde_json::from_slice(&fs::read(&index.target)?)?;
     let objects = plan_asset_objects(&meta, root)?;
-    run_bounded_downloads(&objects, MOJANG_DOWNLOAD_WORKERS, cancelled, |object| {
-        download_one(object, cancelled, &download_client)
+    run_bounded_downloads(&objects, MOJANG_DOWNLOAD_WORKERS, cancelled, |object, stop| {
+        download_one(object, cancelled, stop, &download_client, allowed_cache_root.as_deref())
     })?;
     Ok(VanillaInstall {
         version: version.clone(),

@@ -501,6 +501,7 @@ fn commit_download_part(
     expected_sha1: &str,
     expected_size: Option<u64>,
     allowed_cache_root: Option<&Path>,
+    stop_scheduling: Option<&AtomicBool>,
 ) -> Result<(), GameError> {
     ensure_no_symlink_ancestors(target)?;
     if is_internal_mojang_cache(target, allowed_cache_root) {
@@ -557,7 +558,7 @@ fn download_http_client() -> Result<Client, GameError> {
 /// requests share one HTTP connection pool and keep-alive state.
 pub fn install_file(spec: &DownloadSpec, cancelled: &AtomicBool) -> Result<(), GameError> {
     let client = download_http_client()?;
-    install_file_with_client(spec, cancelled, &client, None)
+    install_file_with_client(spec, cancelled, &client, None, None)
 }
 
 /// Download one manifest-pinned Mojang artifact through a caller-owned shared HTTP client.
@@ -604,7 +605,7 @@ pub(crate) fn install_file_with_client(
     ensure_no_symlink_ancestors(parent)?;
 
     for attempt in 0..3 {
-        if cancelled.load(Ordering::Relaxed) { return Err(GameError::Cancelled); }
+        if cancelled.load(Ordering::Relaxed) || stop_scheduling.is_some_and(|stop| stop.load(Ordering::Relaxed)) { return Err(GameError::Cancelled); }
         let mut part_to_cleanup = None;
         let attempt_result = (|| -> Result<(), GameError> {
             let mut response = agent.get(&spec.url).send()
@@ -620,7 +621,7 @@ pub(crate) fn install_file_with_client(
             part_to_cleanup = Some(part.clone());
             let mut buffer = [0u8; 64 * 1024];
             loop {
-                if cancelled.load(Ordering::Relaxed) { return Err(GameError::Cancelled); }
+                if cancelled.load(Ordering::Relaxed) || stop_scheduling.is_some_and(|stop| stop.load(Ordering::Relaxed)) { return Err(GameError::Cancelled); }
                 let count = response.read(&mut buffer)
                     .map_err(|error| GameError::NetworkFailure(error.to_string()))?;
                 if count == 0 { break; }
