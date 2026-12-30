@@ -109,7 +109,13 @@ mod tests {
     }
     #[test]
     fn trusted_lan_accepts_only_specific_private_ipv4() {
-        for ip in ["0.0.0.0", "10.1.2.3", "172.16.0.5", "172.31.255.254", "192.168.1.10"] {
+        for ip in [
+            "0.0.0.0",
+            "10.1.2.3",
+            "172.16.0.5",
+            "172.31.255.254",
+            "192.168.1.10",
+        ] {
             assert!(NetworkProfile::trusted_lan(ip.parse().unwrap(), 25565).is_ok());
         }
         for ip in [
