@@ -43,7 +43,7 @@ pub struct ProcessOptions {
 impl Default for ProcessOptions {
     fn default() -> Self {
         Self {
-            ready_timeout: Duration::from_secs(180),
+            ready_timeout: Duration::from_secs(360),
             stop_timeout: Duration::from_secs(120),
             auto_restart: false,
             environment: Vec::new(),
@@ -94,9 +94,42 @@ impl std::fmt::Display for ProcessError {
 }
 impl std::error::Error for ProcessError {}
 
+/// Rejects console input that could terminate the server outside the lifecycle manager.
+pub fn validate_console_command(command: &str) -> Result<(), ProcessError> {
+    if command.trim().is_empty() {
+        return Err(ProcessError::InvalidCommand(
+            "command must not be empty".into(),
+        ));
+    }
+    if command.len() > 512 {
+        return Err(ProcessError::InvalidCommand(
+            "command exceeds 512 UTF-8 bytes".into(),
+        ));
+    }
+    if command.chars().any(char::is_control) {
+        return Err(ProcessError::InvalidCommand(
+            "command must not contain control characters, CR, LF or NUL".into(),
+        ));
+    }
+    let normalized = command.trim().trim_start_matches('/').trim();
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    let is_stop = |token: &str| {
+        let token = token.trim_start_matches('/');
+        token.eq_ignore_ascii_case("stop") || token.eq_ignore_ascii_case("minecraft:stop")
+    };
+    let direct_stop = tokens.first().is_some_and(|token| is_stop(token));
+    let execute_stop = tokens.iter().enumerate().any(|(index, token)| {
+        token.eq_ignore_ascii_case("run") && tokens.get(index + 1).is_some_and(|next| is_stop(next))
+    });
+    if direct_stop || execute_stop {
+        return Err(ProcessError::StopCommandRequiresGracefulStop);
+    }
+    Ok(())
+}
+
 pub struct DedicatedServerManager {
     shared: Shared,
-    events: Receiver<ServerEvent>,
+    events: Mutex<Receiver<ServerEvent>>,
     events_tx: Sender<ServerEvent>,
 }
 
@@ -121,7 +154,7 @@ impl DedicatedServerManager {
                 }),
                 Condvar::new(),
             )),
-            events,
+            events: Mutex::new(events),
             events_tx,
         }
     }
@@ -144,7 +177,15 @@ impl DedicatedServerManager {
     }
 
     pub fn try_event(&self) -> Option<ServerEvent> {
-        self.events.try_recv().ok()
+        self.events.lock().ok()?.try_recv().ok()
+    }
+
+    /// Drains at most max queued events without holding the process-state lock.
+    pub fn drain_events(&self, max: usize) -> Vec<ServerEvent> {
+        let Ok(receiver) = self.events.lock() else {
+            return Vec::new();
+        };
+        receiver.try_iter().take(max).collect()
     }
 
     /// Holds the process-state mutex for the complete filesystem operation. This prevents
@@ -161,6 +202,113 @@ impl DedicatedServerManager {
             return Err(busy_error);
         }
         operation()
+    }
+
+    /// Starts the child and supervisor without waiting for the server-ready log line.
+    /// The manager remains in Starting until the supervisor observes readiness.
+    pub fn start_nonblocking(
+        &self,
+        executable: &Path,
+        args: &[String],
+        working_directory: &Path,
+        options: ProcessOptions,
+    ) -> Result<(), ProcessError> {
+        if options.auto_restart {
+            return Err(ProcessError::AutoRestartUnsupported);
+        }
+        {
+            let mut inner = self
+                .shared
+                .0
+                .lock()
+                .map_err(|_| ProcessError::Io("process state lock poisoned".into()))?;
+            if inner.state != ProcessState::Stopped {
+                return Err(ProcessError::AlreadyRunning);
+            }
+            transition(&mut inner, ProcessState::Starting, &self.events_tx)?;
+            inner.auto_restart = false;
+            inner.stop_timeout = options.stop_timeout;
+            inner.forced_stop = false;
+        }
+
+        let mut command = Command::new(executable);
+        command
+            .envs(options.environment.iter().cloned())
+            .args(args)
+            .current_dir(working_directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(combined_creation_flags(0));
+        }
+        let mut process = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let mut inner = self
+                    .shared
+                    .0
+                    .lock()
+                    .map_err(|_| ProcessError::Io("process state lock poisoned".into()))?;
+                let _ = transition(&mut inner, ProcessState::Stopped, &self.events_tx);
+                self.shared.1.notify_all();
+                return Err(ProcessError::Spawn(error.to_string()));
+            }
+        };
+        let stdin = process.stdin.take();
+        let stdout = process.stdout.take();
+        let stderr = process.stderr.take();
+        let child = Arc::new(Mutex::new(process));
+        {
+            let mut inner = self
+                .shared
+                .0
+                .lock()
+                .map_err(|_| ProcessError::Io("process state lock poisoned".into()))?;
+            inner.child = Some(child.clone());
+            inner.stdin = stdin;
+        }
+        let (line_tx, line_rx) = mpsc::channel::<(OutputStream, String)>();
+        if let Some(stdout) = stdout {
+            spawn_reader(stdout, OutputStream::Stdout, line_tx.clone());
+        }
+        if let Some(stderr) = stderr {
+            spawn_reader(stderr, OutputStream::Stderr, line_tx.clone());
+        }
+        drop(line_tx);
+        let shared = self.shared.clone();
+        let event_tx = self.events_tx.clone();
+        let supervisor_child = child.clone();
+        if let Err(error) = thread::Builder::new()
+            .name("tl-dedicated-server-supervisor".into())
+            .spawn(move || supervise(shared, supervisor_child, line_rx, event_tx))
+        {
+            if let Ok(mut child) = child.lock() {
+                let _ = child.kill();
+            }
+            if let Ok(mut inner) = self.shared.0.lock() {
+                inner.stdin = None;
+                inner.child = None;
+                let _ = transition(&mut inner, ProcessState::Stopped, &self.events_tx);
+                self.shared.1.notify_all();
+            }
+            return Err(ProcessError::Spawn(error.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn stop_gracefully_shared(&self) -> Result<(), ProcessError> {
+        self.stop_gracefully()
+    }
+
+    pub fn send_command_shared(&self, command: &str) -> Result<(), ProcessError> {
+        self.send_command(command)
+    }
+
+    pub fn acknowledge_crash_as_stopped_shared(&self) -> Result<(), ProcessError> {
+        self.acknowledge_crash_as_stopped()
     }
 
     pub fn start(
@@ -257,27 +405,8 @@ impl DedicatedServerManager {
 
     /// Sends one validated console command while the supervised process is Running.
     /// The stop command is intentionally reserved for stop_gracefully.
-    pub fn send_command(&mut self, command: &str) -> Result<(), ProcessError> {
-        if command.is_empty() || command.trim().is_empty() {
-            return Err(ProcessError::InvalidCommand(
-                "command must not be empty".into(),
-            ));
-        }
-        if command.len() > 512 {
-            return Err(ProcessError::InvalidCommand(
-                "command exceeds 512 UTF-8 bytes".into(),
-            ));
-        }
-        if command.chars().any(char::is_control) {
-            return Err(ProcessError::InvalidCommand(
-                "command must not contain control characters, CR, LF or NUL".into(),
-            ));
-        }
-        let normalized = command.trim();
-        let without_slash = normalized.strip_prefix('/').unwrap_or(normalized);
-        if without_slash.eq_ignore_ascii_case("stop") {
-            return Err(ProcessError::StopCommandRequiresGracefulStop);
-        }
+    pub fn send_command(&self, command: &str) -> Result<(), ProcessError> {
+        validate_console_command(command)?;
         let mut inner = self
             .shared
             .0
@@ -295,7 +424,7 @@ impl DedicatedServerManager {
     }
 
     /// Sends `stop\n`; default timeout is 120 seconds, then the process is force-killed.
-    pub fn stop_gracefully(&mut self) -> Result<(), ProcessError> {
+    pub fn stop_gracefully(&self) -> Result<(), ProcessError> {
         let timeout = self
             .shared
             .0
@@ -305,7 +434,7 @@ impl DedicatedServerManager {
         self.stop(timeout)
     }
 
-    pub fn stop(&mut self, timeout: Duration) -> Result<(), ProcessError> {
+    pub fn stop(&self, timeout: Duration) -> Result<(), ProcessError> {
         let child = {
             let mut inner = self.shared.0.lock().expect("process state poisoned");
             match inner.state {
@@ -364,7 +493,7 @@ impl DedicatedServerManager {
         }
     }
 
-    pub fn acknowledge_crash_as_stopped(&mut self) -> Result<(), ProcessError> {
+    pub fn acknowledge_crash_as_stopped(&self) -> Result<(), ProcessError> {
         let mut inner = self.shared.0.lock().expect("process state poisoned");
         if !matches!(
             inner.state,
@@ -453,7 +582,7 @@ fn supervise(
                     stream,
                     line: line.clone(),
                 });
-                if is_out_of_memory(&line) && !oom {
+                if stream == OutputStream::Stderr && is_out_of_memory(&line) && !oom {
                     oom = true;
                     let mut inner = shared.0.lock().expect("process state poisoned");
                     if matches!(
@@ -531,6 +660,28 @@ mod tests {
 
     const STUB: &str = "dedicated::process::tests::process_stub_entrypoint";
 
+    #[test]
+    fn validates_all_stop_command_forms() {
+        for command in [
+            "minecraft:stop",
+            "/minecraft:stop",
+            "/ stop",
+            "stop now",
+            "execute as @a run stop",
+            "execute as @a run minecraft:stop",
+        ] {
+            assert!(
+                matches!(
+                    validate_console_command(command),
+                    Err(ProcessError::StopCommandRequiresGracefulStop)
+                ),
+                "{command}"
+            );
+        }
+        assert!(validate_console_command("say stop").is_ok());
+        assert!(validate_console_command("list").is_ok());
+    }
+
     #[cfg(windows)]
     #[test]
     fn creation_flags_preserve_existing_flags_and_suppress_console() {
@@ -554,6 +705,16 @@ mod tests {
             "oom" => {
                 eprintln!("java.lang.OutOfMemoryError: Java heap space");
                 std::process::exit(9);
+            }
+            "slow" => {
+                thread::sleep(Duration::from_millis(250));
+                println!("[Server thread/INFO]: Done (1.234s)! For help, type \"help\"");
+                let stdin = std::io::stdin();
+                for line in stdin.lock().lines().map_while(|line| line.ok()) {
+                    if line.trim() == "stop" {
+                        break;
+                    }
+                }
             }
             "hang" => {
                 println!("[Server thread/INFO]: Done (1.234s)! For help, type \"help\"");
@@ -609,6 +770,48 @@ mod tests {
             Err(ProcessError::AlreadyRunning)
         ));
         manager.stop(Duration::from_secs(3)).unwrap();
+        assert_eq!(manager.state(), ProcessState::Stopped);
+    }
+
+    #[test]
+    fn nonblocking_start_and_shared_stop_drain_lifecycle_events() {
+        let (exe, args) = stub_command("slow");
+        let manager = DedicatedServerManager::new();
+        manager
+            .start_nonblocking(
+                &exe,
+                &args,
+                Path::new(env!("CARGO_MANIFEST_DIR")),
+                ProcessOptions {
+                    ready_timeout: Duration::from_secs(5),
+                    stop_timeout: Duration::from_secs(3),
+                    environment: vec![("TL_DEDICATED_STUB_MODE".into(), "slow".into())],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let started = manager.drain_events(8);
+        assert!(started.iter().any(|event| matches!(
+            event,
+            ServerEvent::StateChanged {
+                to: ProcessState::Starting,
+                ..
+            }
+        )));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while manager.state() != ProcessState::Running && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(manager.state(), ProcessState::Running);
+        manager.stop_gracefully_shared().unwrap();
+        let stopped = manager.drain_events(16);
+        assert!(stopped.iter().any(|event| matches!(
+            event,
+            ServerEvent::StateChanged {
+                to: ProcessState::Stopping,
+                ..
+            }
+        )));
         assert_eq!(manager.state(), ProcessState::Stopped);
     }
 

@@ -63,6 +63,13 @@ pub(crate) fn is_server_ready(line: &str) -> bool {
 
 pub(crate) fn is_out_of_memory(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
+    // Player chat is user-controlled output, never a JVM failure signal.
+    if lower.contains("[server thread/info]: <")
+        || lower.contains("[server thread/warn]: <")
+        || lower.contains("[server thread/chat]: <")
+    {
+        return false;
+    }
     lower.contains("outofmemoryerror")
         || lower.contains("java heap space")
         || lower.contains("gc overhead limit exceeded")
@@ -83,5 +90,14 @@ mod tests {
         ));
         assert!(is_out_of_memory("GC overhead limit exceeded"));
         assert!(!is_out_of_memory("Exception in server tick loop"));
+        assert!(!is_out_of_memory(
+            "[Server thread/INFO]: <Steve> java heap space"
+        ));
+        assert!(!is_out_of_memory(
+            "[Server thread/INFO]: <Alex> java.lang.OutOfMemoryError"
+        ));
+        assert!(is_out_of_memory(
+            "java.lang.OutOfMemoryError: Java heap space"
+        ));
     }
 }

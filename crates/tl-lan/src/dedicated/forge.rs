@@ -12,6 +12,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Removes the Win32 verbatim prefix only for short local drive paths.
+/// UNC paths and long paths retain their extended-path spelling.
+pub fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    let value = path.to_string_lossy();
+    if value.len() > 240 {
+        return path.to_path_buf();
+    }
+    let Some(rest) = value.strip_prefix(r"\\?\") else {
+        return path.to_path_buf();
+    };
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgeLaunchPlan {
     pub java: JavaInstallation,
@@ -159,7 +181,7 @@ fn run_forge_installer(java: &Path, installer: &Path, working_directory: &Path) 
         .arg("-jar")
         .arg(file_name)
         .arg("--installServer")
-        .current_dir(working_directory)
+        .current_dir(strip_windows_verbatim_prefix(working_directory))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -224,10 +246,13 @@ fn build_argfile_args(root: &Path, win_args: &Path, universe_root: &Path) -> Res
     })?;
     let relative = relative.to_string_lossy().replace('\\', "/");
     Ok(vec![
+        "-Djava.net.preferIPv4Stack=true".into(),
         "@user_jvm_args.txt".into(),
         format!("@{relative}"),
         "--universe".into(),
-        universe_root.to_string_lossy().into_owned(),
+        strip_windows_verbatim_prefix(universe_root)
+            .to_string_lossy()
+            .into_owned(),
         "nogui".into(),
     ])
 }
@@ -263,7 +288,8 @@ pub fn build_forge_1201_plan(
     verify_tree_has_no_links(&root)?;
     let pack_root = discover_pack_root(&root)?;
     let java = discover_java17(java_override)?;
-    if find_forge_args(&pack_root).is_err() {
+    let user_args = pack_root.join("user_jvm_args.txt");
+    if find_forge_args(&pack_root).is_err() || !user_args.is_file() {
         let installer = find_forge_installer(&pack_root)?.ok_or_else(|| {
             DedicatedServerError::ForgeLauncherNotFound(
                 "missing Forge win_args.txt and forge-*-installer.jar".into(),
@@ -272,7 +298,7 @@ pub fn build_forge_1201_plan(
         run_forge_installer(&java.executable, &installer, &pack_root)?;
         verify_tree_has_no_links(&root)?;
     }
-    let user_args = pack_root.join("user_jvm_args.txt");
+
     if path_is_link_or_reparse(&user_args)? || !user_args.is_file() {
         return Err(DedicatedServerError::ForgeLauncherNotFound(
             "missing user_jvm_args.txt after Forge preparation".into(),
@@ -289,7 +315,7 @@ pub fn build_forge_1201_plan(
     let configs = count_files(&pack_root.join("config"))?;
     Ok(ForgeLaunchPlan {
         java,
-        working_directory: pack_root,
+        working_directory: strip_windows_verbatim_prefix(&pack_root),
         args,
         forge_version,
         mod_count: mods,
@@ -317,6 +343,7 @@ mod tests {
         assert_eq!(
             build_argfile_args(&root, &win_args, Path::new("C:/servers/test")).unwrap(),
             vec![
+                "-Djava.net.preferIPv4Stack=true".to_string(),
                 "@user_jvm_args.txt".to_string(),
                 "@libraries/net/minecraftforge/forge/1.20.1-47.3.0/win_args.txt".to_string(),
                 "--universe".to_string(),
@@ -325,6 +352,18 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn strips_only_short_local_verbatim_paths() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\servers\test")),
+            PathBuf::from(r"C:\servers\test")
+        );
+        let unc = Path::new(r"\\?\UNC\server\share\world");
+        assert_eq!(strip_windows_verbatim_prefix(unc), unc);
+        let long = PathBuf::from(format!(r"\\?\C:\{}", "x".repeat(250)));
+        assert_eq!(strip_windows_verbatim_prefix(&long), long);
+    }
+
     #[test]
     fn recognizes_safe_forge_installer_only_pack() {
         let tmp = tempfile::tempdir().unwrap();

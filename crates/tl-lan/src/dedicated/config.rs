@@ -247,6 +247,12 @@ pub fn update_server_properties(
     }
     let mut bytes = output.join("\n").into_bytes();
     bytes.push(b'\n');
+    // Avoid churn and duplicate .bak files when only line endings differ or
+    // the managed properties already have the requested semantic values.
+    let output_text = String::from_utf8_lossy(&bytes);
+    if original.lines().eq(output_text.lines()) {
+        return Ok(PathBuf::new());
+    }
     if path_is_link_or_reparse(backup_dir)? {
         return Err(DedicatedServerError::InvalidConfiguration(
             "backup directory must not be a symlink/reparse point".into(),
@@ -314,6 +320,20 @@ mod tests {
         assert!(text.contains("server-port=25565"));
         assert_eq!(fs::read_dir(&backup).unwrap().count(), 1);
     }
+    #[test]
+    fn identical_properties_do_not_create_another_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("server.properties");
+        let backup = tmp.path().join("backups");
+        let original = "online-mode=false\r\nserver-ip=127.0.0.1\r\nserver-port=25565\r\nview-distance=8\r\nsimulation-distance=5\r\nenable-command-block=true\r\nsync-chunk-writes=true\r\nlevel-name=world\r\n";
+        fs::write(&path, original).unwrap();
+        let result =
+            update_server_properties(&path, &ManagedServerProperties::default(), &backup).unwrap();
+        assert!(result.as_os_str().is_empty());
+        assert!(!backup.exists() || fs::read_dir(&backup).unwrap().count() == 0);
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+    }
+
     #[test]
     fn seeds_missing_server_properties_with_exact_managed_values() {
         let tmp = tempfile::tempdir().unwrap();

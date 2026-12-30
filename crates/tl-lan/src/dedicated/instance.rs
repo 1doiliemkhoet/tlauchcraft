@@ -131,6 +131,37 @@ pub fn create_instance(
     Ok(paths)
 }
 
+/// Detects a legacy world stored directly in the imported pack root.
+/// It is returned only when level.dat exists and the managed world is not already present.
+pub fn detect_legacy_pack_world(paths: &DedicatedServerPaths) -> Result<Option<PathBuf>> {
+    if path_is_link_or_reparse(&paths.server_pack)? || !paths.server_pack.is_dir() {
+        return Ok(None);
+    }
+    let candidate = paths.server_pack.join("world");
+    if path_is_link_or_reparse(&candidate)? {
+        return Err(DedicatedServerError::InvalidConfiguration(
+            "legacy pack world must not be a symlink/reparse point".into(),
+        ));
+    }
+    let level = candidate.join("level.dat");
+    if path_is_link_or_reparse(&level)? {
+        return Err(DedicatedServerError::InvalidConfiguration(
+            "legacy level.dat must not be a symlink/reparse point".into(),
+        ));
+    }
+    let managed_level = paths.world.join("level.dat");
+    if path_is_link_or_reparse(&managed_level)? {
+        return Err(DedicatedServerError::InvalidConfiguration(
+            "managed level.dat must not be a symlink/reparse point".into(),
+        ));
+    }
+    if level.is_file() && !managed_level.exists() {
+        Ok(Some(candidate))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Lists only validated server instances directly beneath dedicated_root.
 /// Reparse points, symlinks, malformed manifests and directories escaping the root are ignored.
 pub fn list_instances(dedicated_root: &Path) -> Result<Vec<DedicatedServerManifest>> {
@@ -260,6 +291,21 @@ mod tests {
         assert!(open_instance(tmp.path(), "server_01").is_ok());
         assert!(create_instance(tmp.path(), "server_01", "duplicate").is_err());
     }
+    #[test]
+    fn detects_legacy_pack_world_only_when_managed_world_is_empty() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = create_instance(temp.path(), "legacy", "Legacy").unwrap();
+        let legacy = paths.server_pack.join("world");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("level.dat"), b"legacy").unwrap();
+        assert_eq!(
+            detect_legacy_pack_world(&paths).unwrap(),
+            Some(legacy.clone())
+        );
+        fs::write(paths.world.join("level.dat"), b"managed").unwrap();
+        assert_eq!(detect_legacy_pack_world(&paths).unwrap(), None);
+    }
+
     #[test]
     fn rejects_unsafe_ids() {
         let too_long = "x".repeat(65);
