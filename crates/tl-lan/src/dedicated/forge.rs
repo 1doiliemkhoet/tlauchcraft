@@ -316,6 +316,15 @@ mod tests {
         );
     }
     #[test]
+    fn recognizes_safe_forge_installer_only_pack() {
+        let tmp = tempfile::tempdir().unwrap();
+        let installer = tmp.path().join("forge-1.20.1-47.3.0-installer.jar");
+        fs::write(&installer, [0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0]).unwrap();
+        assert_eq!(find_forge_installer(tmp.path()).unwrap(), Some(installer));
+        assert_eq!(discover_pack_root(tmp.path()).unwrap(), tmp.path());
+    }
+
+    #[test]
     fn missing_forge_layout_has_stable_error_code() {
         let tmp = tempfile::tempdir().unwrap();
         let error = build_forge_1201_plan(tmp.path(), tmp.path(), None).unwrap_err();
