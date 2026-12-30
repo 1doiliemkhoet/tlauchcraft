@@ -19,7 +19,7 @@ pub fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
     if value.len() > 240 {
         return path.to_path_buf();
     }
-    let Some(rest) = value.strip_prefix(r"\\?\\") else {
+    let Some(rest) = value.strip_prefix(r"\\?\") else {
         return path.to_path_buf();
     };
     let bytes = rest.as_bytes();
@@ -352,12 +352,12 @@ mod tests {
     #[test]
     fn strips_only_short_local_verbatim_paths() {
         assert_eq!(
-            strip_windows_verbatim_prefix(Path::new(r"\\?\\C:\\servers\\test")),
-            PathBuf::from(r"C:\\servers\\test")
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\servers\test")),
+            PathBuf::from(r"C:\servers\test")
         );
-        let unc = Path::new(r"\\?\\UNC\\server\\share\\world");
+        let unc = Path::new(r"\\?\UNC\server\share\world");
         assert_eq!(strip_windows_verbatim_prefix(unc), unc);
-        let long = PathBuf::from(format!(r"\\?\\C:\\{}", "x".repeat(250)));
+        let long = PathBuf::from(format!(r"\\?\C:\{}", "x".repeat(250)));
         assert_eq!(strip_windows_verbatim_prefix(&long), long);
     }
 
