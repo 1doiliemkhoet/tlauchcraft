@@ -15,6 +15,14 @@ use std::{
 
 type Shared = Arc<(Mutex<Inner>, Condvar)>;
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+fn combined_creation_flags(existing: u32) -> u32 {
+    existing | CREATE_NO_WINDOW
+}
+
 struct Inner {
     state: ProcessState,
     child: Option<Arc<Mutex<Child>>>,
@@ -184,6 +192,11 @@ impl DedicatedServerManager {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(combined_creation_flags(0));
+        }
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -517,6 +530,20 @@ mod tests {
     use std::{env, path::PathBuf};
 
     const STUB: &str = "dedicated::process::tests::process_stub_entrypoint";
+
+    #[cfg(windows)]
+    #[test]
+    fn creation_flags_preserve_existing_flags_and_suppress_console() {
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        assert_eq!(
+            combined_creation_flags(CREATE_NEW_PROCESS_GROUP),
+            CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        );
+        assert_eq!(
+            combined_creation_flags(CREATE_NO_WINDOW),
+            CREATE_NO_WINDOW
+        );
+    }
 
     #[test]
     #[ignore]
