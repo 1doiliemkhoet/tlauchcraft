@@ -1777,7 +1777,6 @@ mod tests {
             output_link.to_str().unwrap(),
             output_target.to_str().unwrap(),
         ]);
-        use std::os::windows::process::CommandExt;
         output_link_command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let status = output_link_command.status().unwrap();
         assert!(status.success());
