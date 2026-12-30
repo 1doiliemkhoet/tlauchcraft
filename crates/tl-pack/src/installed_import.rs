@@ -1200,7 +1200,7 @@ fn import_one_curseforge_mojang_object(
                         target.display()
                     ));
                 }
-                if observed_sha1_regular_file_cancelled(target, cancelled)?.1 == expected_sha1 {
+                if observed_sha1_regular_file_cancelled(target, cancelled, Some(stop))?.1 == expected_sha1 {
                     fs::remove_file(&part).map_err(|e| e.to_string())?;
                     return Ok(());
                 }
