@@ -314,9 +314,98 @@ fn network_client() -> Result<Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Downloads only an exact canonical URL whose digest came from the pinned
-/// installer/official Mojang metadata. Never follows redirects, never overwrites
-/// an invalid existing cache artifact.
+fn network_client_ipv4() -> Result<Client, String> {
+    Client::builder()
+        .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(45))
+        .connect_timeout(Duration::from_secs(12))
+        .pool_max_idle_per_host(16)
+        .build()
+        .map_err(|error| format!("IPv4 Forge Maven client initialization: {error}"))
+}
+
+fn should_retry_maven_via_ipv4(
+    host: Option<&str>,
+    status: Option<reqwest::StatusCode>,
+    timed_out: bool,
+) -> bool {
+    host == Some("maven.minecraftforge.net")
+        && (timed_out || status == Some(reqwest::StatusCode::NOT_FOUND))
+}
+
+/// Retry a Forge Maven 404/timeout using an IPv4-bound client. This is deliberately
+/// restricted to the Forge Maven origin; other allowlisted repositories keep normal DNS.
+fn send_forge_maven_request(
+    client: &Client,
+    url: &str,
+) -> Result<reqwest::blocking::Response, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
+    let host = parsed.host_str();
+    match client.get(url).send() {
+        Ok(response) if should_retry_maven_via_ipv4(host, Some(response.status()), false) => {
+            let status = response.status();
+            drop(response);
+            eprintln!(
+                "[forge-maven] host={} status={} action=retry_ipv4 reason=not_found",
+                host.unwrap_or("unknown"),
+                status.as_u16()
+            );
+            network_client_ipv4()?.get(url).send().map_err(|error| {
+                format!(
+                    "Forge Maven IPv4 fallback failed after status={} host={} url={}: {error}",
+                    status.as_u16(),
+                    host.unwrap_or("unknown"),
+                    url
+                )
+            })
+        }
+        Ok(response) => Ok(response),
+        Err(error) if should_retry_maven_via_ipv4(host, None, error.is_timeout()) => {
+            eprintln!(
+                "[forge-maven] host={} action=retry_ipv4 reason=timeout error={}",
+                host.unwrap_or("unknown"),
+                error
+            );
+            network_client_ipv4()?
+                .get(url)
+                .send()
+                .map_err(|ipv4_error| format!(
+                    "Forge Maven IPv4 fallback failed after timeout host={} url={} original_error={error}; ipv4_error={ipv4_error}",
+                    host.unwrap_or("unknown"),
+                    url
+                ))
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Describe an official Maven response without dumping bodies or credentials.
+fn forge_maven_response_diagnostic(
+    url: &str,
+    status: reqwest::StatusCode,
+    content_length: Option<u64>,
+    limit: u64,
+) -> String {
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".into());
+    let length = content_length
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "unknown".into());
+    format!(
+        "Forge Maven response rejected: status={} content_length={} limit={} host={} url={}",
+        status.as_u16(),
+        length,
+        limit,
+        host,
+        url
+    )
+}
+
+/// Downloads only an exact canonical URL whose digest came from pinned Forge/Mojang metadata.
+/// Redirects remain disabled and existing invalid cache artifacts are never overwritten.
 #[allow(clippy::too_many_arguments)]
 fn fetch_verified(
     client: &Client,
@@ -336,19 +425,101 @@ fn fetch_verified(
         metrics.record_cache(crate::metrics::ImportPhase::Download, true);
         return verify(target, sha1, size, limit);
     }
-    metrics.record_cache(crate::metrics::ImportPhase::Download, false);
-    if !url.starts_with("https://maven.minecraftforge.net/")
-        && !url.starts_with("https://repo.maven.apache.org/maven2/")
-        && !url.starts_with("https://libraries.minecraft.net/")
+    let parsed =
+        reqwest::Url::parse(url).map_err(|error| format!("invalid Forge Maven URL: {error}"))?;
+    if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !matches!(
+            parsed.host_str(),
+            Some("maven.minecraftforge.net" | "repo.maven.apache.org" | "libraries.minecraft.net")
+        )
     {
         return Err("noncanonical Forge Maven URL rejected".into());
     }
-    let mut reply = client.get(url).send().map_err(|e| e.to_string())?;
-    if reply.status() != reqwest::StatusCode::OK
-        || reply.content_length().is_some_and(|n| n == 0 || n > limit)
-    {
-        return Err("Forge Maven origin returned an invalid status/length".into());
+    metrics.record_cache(crate::metrics::ImportPhase::Download, false);
+
+    // The request helper tries IPv4 for Forge Maven 404/timeout. This outer retry
+    // is only for transient 5xx/429 or transport failures; 404 is deterministic.
+    let mut reply = None;
+    for attempt in 0..3 {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("official Forge install cancelled".into());
+        }
+        match send_forge_maven_request(client, url) {
+            Ok(response) => {
+                let status = response.status();
+                let content_length = response.content_length();
+                if status == reqwest::StatusCode::OK {
+                    if content_length.is_some_and(|length| length == 0 || length > limit) {
+                        return Err(format!(
+                            "{}; invalid_content_length=true",
+                            forge_maven_response_diagnostic(url, status, content_length, limit)
+                        ));
+                    }
+                    reply = Some(response);
+                    break;
+                }
+                let diagnostic =
+                    forge_maven_response_diagnostic(url, status, content_length, limit);
+                if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    if attempt < 2 {
+                        let delay = Duration::from_millis(250 * (1 << attempt));
+                        eprintln!(
+                            "[forge-maven] {diagnostic} action=retry attempt={} max_attempts=3 delay_ms={}",
+                            attempt + 1,
+                            delay.as_millis()
+                        );
+                        thread::sleep(delay);
+                        continue;
+                    }
+                    return Err(format!(
+                        "{diagnostic}; retries_exhausted=2; hint=temporary official CDN/origin failure, retry installation later"
+                    ));
+                }
+                if status == reqwest::StatusCode::NOT_FOUND {
+                    let ipv4_note = if parsed.host_str() == Some("maven.minecraftforge.net") {
+                        "; ipv4_fallback=attempted"
+                    } else {
+                        ""
+                    };
+                    return Err(format!(
+                        "{diagnostic}{ipv4_note}; hint=verify the pinned artifact coordinate and official CDN publication"
+                    ));
+                }
+                return Err(diagnostic);
+            }
+            Err(error) => {
+                if attempt < 2 {
+                    let delay = Duration::from_millis(250 * (1 << attempt));
+                    eprintln!(
+                        "[forge-maven] host={} url={} error={} action=retry attempt={} max_attempts=3 delay_ms={}",
+                        parsed.host_str().unwrap_or("unknown"),
+                        url,
+                        error,
+                        attempt + 1,
+                        delay.as_millis()
+                    );
+                    thread::sleep(delay);
+                    continue;
+                }
+                return Err(format!(
+                    "Forge Maven request failed: host={} url={} retries_exhausted=2 error={error}",
+                    parsed.host_str().unwrap_or("unknown"),
+                    url
+                ));
+            }
+        }
     }
+    let mut reply = reply.ok_or_else(|| {
+        format!(
+            "Forge Maven request produced no response: host={} url={}",
+            parsed.host_str().unwrap_or("unknown"),
+            url
+        )
+    })?;
+
     let parent = target.parent().ok_or("invalid verified cache parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     no_symlink(parent)?;
@@ -365,15 +536,15 @@ fn fetch_verified(
             if cancelled.load(Ordering::SeqCst) {
                 return Err("official Forge download cancelled".into());
             }
-            let n = reply.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
+            let count = reply.read(&mut buf).map_err(|e| e.to_string())?;
+            if count == 0 {
                 break;
             }
-            written = written.checked_add(n as u64).ok_or("size overflow")?;
+            written = written.checked_add(count as u64).ok_or("size overflow")?;
             if written > limit {
                 return Err("Forge Maven transfer exceeded file limit".into());
             }
-            output.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            output.write_all(&buf[..count]).map_err(|e| e.to_string())?;
         }
         output.sync_all().map_err(|e| e.to_string())?;
         drop(output);
@@ -807,6 +978,61 @@ pub fn prepare_official_windows_1165_with_metrics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forge_maven_ipv4_fallback_is_limited_to_forge_host_404_and_timeout() {
+        assert!(should_retry_maven_via_ipv4(
+            Some("maven.minecraftforge.net"),
+            Some(reqwest::StatusCode::NOT_FOUND),
+            false
+        ));
+        assert!(should_retry_maven_via_ipv4(
+            Some("maven.minecraftforge.net"),
+            None,
+            true
+        ));
+        assert!(!should_retry_maven_via_ipv4(
+            Some("maven.minecraftforge.net"),
+            Some(reqwest::StatusCode::BAD_GATEWAY),
+            false
+        ));
+        assert!(!should_retry_maven_via_ipv4(
+            Some("libraries.minecraft.net"),
+            Some(reqwest::StatusCode::NOT_FOUND),
+            false
+        ));
+        assert!(!should_retry_maven_via_ipv4(
+            Some("repo.maven.apache.org"),
+            None,
+            true
+        ));
+    }
+
+    #[test]
+    fn forge_maven_response_diagnostic_includes_status_length_host_and_url() {
+        let url =
+            "https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.4.10/forge.jar";
+        let error = forge_maven_response_diagnostic(
+            url,
+            reqwest::StatusCode::NOT_FOUND,
+            Some(347),
+            MAX_LIB,
+        );
+        assert!(error.contains("status=404"), "{error}");
+        assert!(error.contains("content_length=347"), "{error}");
+        assert!(error.contains("host=maven.minecraftforge.net"), "{error}");
+        assert!(error.contains(url), "{error}");
+    }
+
+    #[test]
+    fn forge_maven_response_diagnostic_marks_unknown_content_length() {
+        let url = "https://libraries.minecraft.net/example.jar";
+        let error =
+            forge_maven_response_diagnostic(url, reqwest::StatusCode::BAD_GATEWAY, None, MAX_LIB);
+        assert!(error.contains("status=502"), "{error}");
+        assert!(error.contains("content_length=unknown"), "{error}");
+        assert!(error.contains("host=libraries.minecraft.net"), "{error}");
+    }
 
     #[test]
     fn pinned_verified_release_metadata_is_complete() {

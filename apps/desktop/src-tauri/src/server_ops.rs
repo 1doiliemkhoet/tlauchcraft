@@ -4,6 +4,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tl_lan::dedicated::instance::validate_server_id;
 use tl_lan::dedicated::{
     backup_world, build_forge_1201_plan, create_instance, discover_java17, import_server_pack_with_progress,
+    load_managed_server_properties, resolve_forge_pack_root,
     list_backups, list_instances, list_players, open_instance, restore_world, update_server_properties,
     BackupEntry, DedicatedServerError, DedicatedServerManager,
     DedicatedServerManifest, DedicatedServerPaths, ImportProgress, ManagedServerProperties,
@@ -263,13 +264,19 @@ pub fn server_get_status(state: State<'_, ServerOpsState>, server_id: String) ->
 #[tauri::command]
 pub async fn server_start(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String) -> Result<(), String> {
     let shared = state.inner().clone();
-    let app_for_plan = app.clone();
-    let id_for_plan = server_id.clone();
-    let p = tauri::async_runtime::spawn_blocking(move || paths(&app_for_plan, &id_for_plan))
+    let app_for_paths = app.clone();
+    let id_for_paths = server_id.clone();
+    let p = tauri::async_runtime::spawn_blocking(move || paths(&app_for_paths, &id_for_paths))
         .await.map_err(|e| format!("SERVER_PATH_WORKER: {e}"))??;
-    let pack_path = p.server_pack.clone();
-    let plan = tauri::async_runtime::spawn_blocking(move || build_forge_1201_plan(&pack_path, None).map_err(map_core_error))
-        .await.map_err(|e| format!("SERVER_PLAN_WORKER: {e}"))??;
+    let plan = tauri::async_runtime::spawn_blocking(move || {
+        let plan = build_forge_1201_plan(&p.server_pack, &p.root, None).map_err(map_core_error)?;
+        let properties_path = plan.working_directory.join("server.properties");
+        let managed = load_managed_server_properties(&properties_path).map_err(map_core_error)?;
+        update_server_properties(&properties_path, &managed, &p.backups).map_err(map_core_error)?;
+        Ok::<_, String>(plan)
+    })
+    .await
+    .map_err(|error| format!("SERVER_PREPARE_WORKER: {error}"))??;
     let manager = manager_for(&state, &server_id)?;
     {
         let mut statuses = state.statuses.lock().map_err(|_| "SERVER_STATUS_LOCK: poisoned".to_string())?;
@@ -369,7 +376,8 @@ pub async fn server_update_config(app: AppHandle, state: State<'_, ServerOpsStat
         managed.online_mode = online_mode;
         managed.view_distance = view_distance;
         managed.simulation_distance = simulation_distance;
-        let backup = update_server_properties(&p.server_pack.join("server.properties"), &managed, &p.backups).map_err(map_core_error)?;
+        let pack_root = resolve_forge_pack_root(&p.server_pack).map_err(map_core_error)?;
+        let backup = update_server_properties(&pack_root.join("server.properties"), &managed, &p.backups).map_err(map_core_error)?;
         Ok(backup.to_string_lossy().into_owned())
     }).await.map_err(|e| format!("SERVER_CONFIG_WORKER: {e}"))?
 }
