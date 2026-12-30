@@ -45,7 +45,7 @@ impl ManagedServerProperties {
             ..Self::default()
         })
     }
-    fn pairs(&self) -> [(&'static str, String); 7] {
+    fn pairs(&self) -> [(&'static str, String); 8] {
         [
             ("online-mode", self.online_mode.to_string()),
             ("server-ip", self.bind.clone()),
@@ -57,9 +57,83 @@ impl ManagedServerProperties {
                 self.enable_command_block.to_string(),
             ),
             ("sync-chunk-writes", self.sync_chunk_writes.to_string()),
+            ("level-name", "world".into()),
         ]
     }
 }
+
+/// Loads the currently managed settings so Start can re-apply them without
+/// silently resetting an explicitly configured Trusted LAN profile.
+pub fn load_managed_server_properties(path: &Path) -> Result<ManagedServerProperties> {
+    safe_file(path)?;
+    if !path.exists() {
+        return Ok(ManagedServerProperties::default());
+    }
+    let content = fs::read_to_string(path)?;
+    let mut values = std::collections::HashMap::new();
+    for line in content.lines() {
+        if let Some((key, value)) = line.split_once('=') {
+            values.insert(key.trim(), value.trim());
+        }
+    }
+    let bind = values
+        .get("server-ip")
+        .copied()
+        .filter(|v| !v.is_empty())
+        .unwrap_or("127.0.0.1");
+    let port = values
+        .get("server-port")
+        .copied()
+        .unwrap_or("25565")
+        .parse::<u16>()
+        .map_err(|_| DedicatedServerError::InvalidConfiguration("server-port is invalid".into()))?;
+    let network = if bind == "127.0.0.1" {
+        NetworkProfile {
+            bind: std::net::Ipv4Addr::LOCALHOST,
+            port,
+            mode: NetworkMode::LocalOnly,
+        }
+    } else {
+        NetworkProfile::trusted_lan(
+            bind.parse().map_err(|_| {
+                DedicatedServerError::InvalidConfiguration("server-ip must be IPv4".into())
+            })?,
+            port,
+        )?
+    };
+    let parse_bool = |key: &str, default: bool| -> Result<bool> {
+        values
+            .get(key)
+            .copied()
+            .map(str::parse::<bool>)
+            .transpose()
+            .map_err(|_| {
+                DedicatedServerError::InvalidConfiguration(format!("{key} must be true or false"))
+            })
+            .map(|value| value.unwrap_or(default))
+    };
+    let parse_u8 = |key: &str, default: u8| -> Result<u8> {
+        values
+            .get(key)
+            .copied()
+            .map(str::parse::<u8>)
+            .transpose()
+            .map_err(|_| {
+                DedicatedServerError::InvalidConfiguration(format!("{key} must be an integer"))
+            })
+            .map(|value| value.unwrap_or(default))
+    };
+    let mut managed = ManagedServerProperties::from_network(&network)?;
+    // Dedicated Server sessions use offline identity; never inherit online-mode=true
+    // from a downloaded pack because it breaks non-premium/LAN joins.
+    managed.online_mode = false;
+    managed.view_distance = parse_u8("view-distance", 8)?;
+    managed.simulation_distance = parse_u8("simulation-distance", 5)?;
+    managed.enable_command_block = parse_bool("enable-command-block", true)?;
+    managed.sync_chunk_writes = parse_bool("sync-chunk-writes", true)?;
+    Ok(managed)
+}
+
 fn safe_file(path: &Path) -> Result<()> {
     if path_is_link_or_reparse(path)? {
         return Err(DedicatedServerError::InvalidConfiguration(
@@ -240,6 +314,61 @@ mod tests {
         assert!(text.contains("server-port=25565"));
         assert_eq!(fs::read_dir(&backup).unwrap().count(), 1);
     }
+    #[test]
+    fn seeds_missing_server_properties_with_exact_managed_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("server.properties");
+        let backup = tmp.path().join("backups");
+        update_server_properties(&path, &ManagedServerProperties::default(), &backup).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        for expected in [
+            "server-ip=127.0.0.1",
+            "server-port=25565",
+            "online-mode=false",
+            "level-name=world",
+        ] {
+            assert!(
+                text.lines().any(|line| line == expected),
+                "missing {expected}"
+            );
+        }
+        assert_eq!(fs::read_dir(&backup).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn loads_existing_trusted_lan_profile_for_start_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("server.properties");
+        fs::write(&path, "server-ip=192.168.1.10\nserver-port=25570\nonline-mode=true\nview-distance=10\nsimulation-distance=6\n").unwrap();
+        let managed = load_managed_server_properties(&path).unwrap();
+        assert_eq!(managed.bind, "192.168.1.10");
+        assert_eq!(managed.port, 25570);
+        assert_eq!(
+            managed.network_mode,
+            NetworkMode::TrustedLan {
+                bind: "192.168.1.10".parse().unwrap()
+            }
+        );
+        assert!(!managed.online_mode);
+        assert_eq!(managed.view_distance, 10);
+        assert_eq!(managed.simulation_distance, 6);
+    }
+
+    #[test]
+    fn trusted_lan_wildcard_bind_and_non_premium_properties_are_applied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = NetworkProfile::trusted_lan("0.0.0.0".parse().unwrap(), 25571).unwrap();
+        let managed = ManagedServerProperties::from_network(&profile).unwrap();
+        let path = tmp.path().join("server.properties");
+        fs::write(&path, "online-mode=true\nlevel-name=old_world\nmotd=Pack\n").unwrap();
+        update_server_properties(&path, &managed, &tmp.path().join("backups")).unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.lines().any(|line| line == "server-ip=0.0.0.0"));
+        assert!(text.lines().any(|line| line == "online-mode=false"));
+        assert!(text.lines().any(|line| line == "level-name=world"));
+        assert!(text.lines().any(|line| line == "motd=Pack"));
+    }
+
     #[test]
     fn trusted_lan_requires_explicit_opt_in() {
         let tmp = tempfile::tempdir().unwrap();
