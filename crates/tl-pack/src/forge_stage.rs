@@ -6,7 +6,8 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Read,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},\n    sync::Mutex,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::Mutex,
 };
 use tl_game::{
     metadata::{plan_asset_objects, plan_version, FileRole},
