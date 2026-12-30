@@ -658,7 +658,10 @@ fn validate_local_mod_metadata(path: &Path) -> Result<u64, String> {
 }
 
 /// Hash source bytes; do not accept link/reparse-point mod inputs.
-fn observed_hashes_cancelled(path: &Path, cancelled: &AtomicBool) -> Result<(u64, String, String), String> {
+fn observed_hashes_cancelled(
+    path: &Path,
+    cancelled: &AtomicBool,
+) -> Result<(u64, String, String), String> {
     no_symlink_ancestors(path)?;
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MAX_MOD_BYTES {
@@ -673,7 +676,9 @@ fn observed_hashes_cancelled(path: &Path, cancelled: &AtomicBool) -> Result<(u64
     let mut seen = 0u64;
     let mut buf = [0u8; 65536];
     loop {
-        if cancelled.load(Ordering::Relaxed) { return Err("Local import cancelled".into()); }
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("Local import cancelled".into());
+        }
         let n = input.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 {
             break;
@@ -795,7 +800,9 @@ fn expected_to_owned(expected: (u64, &str, &str)) -> (u64, String, String) {
     )
 }
 
-const LOCAL_IMPORT_WORKERS: usize = std::thread::available_parallelism().map(|n| n.get().clamp(4, 8)).unwrap_or(6);
+const LOCAL_IMPORT_WORKERS: usize = std::thread::available_parallelism()
+    .map(|n| n.get().clamp(4, 8))
+    .unwrap_or(6);
 const MAX_LOCAL_MOJANG_OBJECTS: usize = 100_000;
 static LOCAL_OBJECT_PART_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -879,7 +886,10 @@ where
         .collect()
 }
 
-fn observed_sha1_regular_file_cancelled(path: &Path, cancelled: &AtomicBool) -> Result<(u64, String), String> {
+fn observed_sha1_regular_file_cancelled(
+    path: &Path,
+    cancelled: &AtomicBool,
+) -> Result<(u64, String), String> {
     no_symlink_ancestors(path)?;
     let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
     if !metadata.file_type().is_file() {
@@ -964,11 +974,17 @@ fn collect_curseforge_mojang_objects(
         let prefix_metadata =
             fs::symlink_metadata(&prefix_path).map_err(|error| error.to_string())?;
         if prefix_metadata.file_type().is_symlink() || is_import_reparse_point(&prefix_metadata) {
-            eprintln!("[curseforge-import] skipping linked object prefix: {}", prefix_path.display());
+            eprintln!(
+                "[curseforge-import] skipping linked object prefix: {}",
+                prefix_path.display()
+            );
             continue;
         }
         if !prefix_metadata.file_type().is_dir() {
-            eprintln!("[curseforge-import] skipping non-directory entry: {}", prefix_path.display());
+            eprintln!(
+                "[curseforge-import] skipping non-directory entry: {}",
+                prefix_path.display()
+            );
             continue;
         }
         let prefix = prefix_entry
@@ -984,11 +1000,17 @@ fn collect_curseforge_mojang_objects(
             let source = object_entry.path();
             let metadata = fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
             if metadata.file_type().is_symlink() || is_import_reparse_point(&metadata) {
-                eprintln!("[curseforge-import] skipping linked object: {}", source.display());
+                eprintln!(
+                    "[curseforge-import] skipping linked object: {}",
+                    source.display()
+                );
                 continue;
             }
             if !metadata.file_type().is_file() {
-                eprintln!("[curseforge-import] skipping non-file object: {}", source.display());
+                eprintln!(
+                    "[curseforge-import] skipping non-file object: {}",
+                    source.display()
+                );
                 continue;
             }
             let hash = object_entry
@@ -1014,7 +1036,9 @@ fn unique_local_object_part_path(parent: &Path, hash: &str) -> Result<PathBuf, S
     for _ in 0..256 {
         let sequence = LOCAL_OBJECT_PART_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let part = parent.join(format!(".{hash}.{}-{sequence}.part", std::process::id()));
-        if !part.exists() { return Ok(part); }
+        if !part.exists() {
+            return Ok(part);
+        }
     }
     Err("Could not allocate unique Mojang asset import staging path".into())
 }
@@ -1033,7 +1057,9 @@ fn replace_local_cache_file(part: &Path, target: &Path) -> Result<(), String> {
             Err(error) => {
                 let transient = error.kind() == std::io::ErrorKind::PermissionDenied
                     || matches!(error.raw_os_error(), Some(5 | 32));
-                if !transient || attempt == 4 { return Err(error.to_string()); }
+                if !transient || attempt == 4 {
+                    return Err(error.to_string());
+                }
                 std::thread::sleep(std::time::Duration::from_millis(25 * (1 << attempt)));
             }
         }
@@ -1080,7 +1106,10 @@ fn import_one_curseforge_mojang_object(
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     no_symlink_ancestors(parent)?;
     if observed_sha1_regular_file_cancelled(source, cancelled)?.1 != expected_sha1 {
-        return Err(format!("CurseForge Mojang source SHA-1 mismatch: {}", source.display()));
+        return Err(format!(
+            "CurseForge Mojang source SHA-1 mismatch: {}",
+            source.display()
+        ));
     }
     let part = unique_local_object_part_path(parent, expected_sha1)?;
     let result = (|| -> Result<(), String> {
@@ -1092,23 +1121,42 @@ fn import_one_curseforge_mojang_object(
             Ok(()) => {}
             Err(error) if matches!(error.raw_os_error(), Some(17 | 18)) => {
                 let mut input = File::open(source).map_err(|e| e.to_string())?;
-                let mut output = OpenOptions::new().write(true).create_new(true).open(&part).map_err(|e| e.to_string())?;
+                let mut output = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&part)
+                    .map_err(|e| e.to_string())?;
                 let mut digest = Sha1::new();
                 let mut total = 0u64;
                 let mut buffer = [0u8; 64 * 1024];
                 loop {
-                    if cancelled.load(Ordering::Relaxed) { return Err("Local import cancelled".into()); }
+                    if cancelled.load(Ordering::Relaxed) {
+                        return Err("Local import cancelled".into());
+                    }
                     let count = input.read(&mut buffer).map_err(|e| e.to_string())?;
-                    if count == 0 { break; }
-                    total = total.checked_add(count as u64).ok_or("Mojang asset object size overflow")?;
-                    if total > source_before.len() { return Err("CurseForge Mojang asset source grew while copying".into()); }
+                    if count == 0 {
+                        break;
+                    }
+                    total = total
+                        .checked_add(count as u64)
+                        .ok_or("Mojang asset object size overflow")?;
+                    if total > source_before.len() {
+                        return Err("CurseForge Mojang asset source grew while copying".into());
+                    }
                     digest.update(&buffer[..count]);
-                    output.write_all(&buffer[..count]).map_err(|e| e.to_string())?;
+                    output
+                        .write_all(&buffer[..count])
+                        .map_err(|e| e.to_string())?;
                 }
                 output.flush().map_err(|e| e.to_string())?;
                 drop(output);
-                if total != source_before.len() || format!("{:x}", digest.finalize()) != expected_sha1 {
-                    return Err(format!("CurseForge Mojang object failed SHA-1/size verification: {}", source.display()));
+                if total != source_before.len()
+                    || format!("{:x}", digest.finalize()) != expected_sha1
+                {
+                    return Err(format!(
+                        "CurseForge Mojang object failed SHA-1/size verification: {}",
+                        source.display()
+                    ));
                 }
             }
             Err(error) => return Err(error.to_string()),
@@ -1119,8 +1167,14 @@ fn import_one_curseforge_mojang_object(
         }
         match fs::symlink_metadata(target) {
             Ok(metadata) => {
-                if metadata.file_type().is_symlink() || is_import_reparse_point(&metadata) || !metadata.file_type().is_file() {
-                    return Err(format!("Unsafe Mojang cache object destination: {}", target.display()));
+                if metadata.file_type().is_symlink()
+                    || is_import_reparse_point(&metadata)
+                    || !metadata.file_type().is_file()
+                {
+                    return Err(format!(
+                        "Unsafe Mojang cache object destination: {}",
+                        target.display()
+                    ));
                 }
                 if observed_sha1_regular_file_cancelled(target, cancelled)?.1 == expected_sha1 {
                     fs::remove_file(&part).map_err(|e| e.to_string())?;
@@ -1135,7 +1189,9 @@ fn import_one_curseforge_mojang_object(
         }
         Ok(())
     })();
-    if part.exists() { let _ = fs::remove_file(&part); }
+    if part.exists() {
+        let _ = fs::remove_file(&part);
+    }
     result.map(|()| true)
 }
 
@@ -1170,14 +1226,18 @@ fn reuse_local_curseforge_mojang_assets(
         &objects,
         LOCAL_IMPORT_WORKERS,
         cancelled,
-        |(source, target, hash)| {
-            match import_one_curseforge_mojang_object(source, target, hash, cancelled) {
-                Ok(imported) => Ok(imported),
-                Err(error) if cancelled.load(Ordering::Relaxed) => Err(error),
-                Err(error) => {
-                    eprintln!("[curseforge-import] skipping invalid Mojang object {}: {}", source.display(), error);
-                    Ok(false)
-                }
+        |(source, target, hash)| match import_one_curseforge_mojang_object(
+            source, target, hash, cancelled,
+        ) {
+            Ok(imported) => Ok(imported),
+            Err(error) if cancelled.load(Ordering::Relaxed) => Err(error),
+            Err(error) => {
+                eprintln!(
+                    "[curseforge-import] skipping invalid Mojang object {}: {}",
+                    source.display(),
+                    error
+                );
+                Ok(false)
             }
         },
     )?;
@@ -1657,7 +1717,11 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
-        assert_eq!(second, (2, 0), "verified destination should be a cache hit; corrupt source is skipped");
+        assert_eq!(
+            second,
+            (2, 0),
+            "verified destination should be a cache hit; corrupt source is skipped"
+        );
     }
 
     #[test]

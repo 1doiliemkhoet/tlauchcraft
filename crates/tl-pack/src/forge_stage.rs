@@ -130,13 +130,21 @@ fn copy_many_verified(
             let stop = &stop;
             let first_error = &first_error;
             scope.spawn(move || loop {
-                if cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) { break; }
+                if cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some((source, relative, sha1, bytes)) = tasks.get(index) else { break };
+                let Some((source, relative, sha1, bytes)) = tasks.get(index) else {
+                    break;
+                };
                 if let Err(error) = copy_verified(source, stage, relative, sha1, *bytes) {
                     stop.store(true, Ordering::SeqCst);
-                    let mut slot = first_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if slot.is_none() { *slot = Some(error); }
+                    let mut slot = first_error
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if slot.is_none() {
+                        *slot = Some(error);
+                    }
                     break;
                 }
             });

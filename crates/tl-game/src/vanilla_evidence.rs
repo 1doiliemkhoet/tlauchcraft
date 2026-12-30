@@ -80,7 +80,11 @@ pub fn validate_install_files(version: &Value, root: &Path) -> Result<usize, Gam
     files.extend(plan_asset_objects(&asset_index, root)?);
     let next = AtomicUsize::new(0);
     let first_error = Mutex::new(None::<GameError>);
-    let workers = std::thread::available_parallelism().map(|n| n.get().clamp(4, 8)).unwrap_or(6).min(files.len());
+    let files = &files;
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(4, 8))
+        .unwrap_or(6)
+        .min(files.len());
     std::thread::scope(|scope| {
         for _ in 0..workers {
             let next = &next;
@@ -89,14 +93,21 @@ pub fn validate_install_files(version: &Value, root: &Path) -> Result<usize, Gam
                 let index = next.fetch_add(1, Ordering::Relaxed);
                 let Some(file) = files.get(index) else { break };
                 if let Err(error) = attest(file) {
-                    let mut slot = first_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if slot.is_none() { *slot = Some(error); }
+                    let mut slot = first_error
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if slot.is_none() {
+                        *slot = Some(error);
+                    }
                     break;
                 }
             });
         }
     });
-    if let Some(error) = first_error.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+    if let Some(error) = first_error
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
         return Err(error);
     }
     Ok(files.len())
