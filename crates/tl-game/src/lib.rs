@@ -1040,7 +1040,7 @@ mod tests {
         fs::write(&part, b"verified incoming bytes").unwrap();
         let expected = format!("{:x}", Sha1::digest(bytes));
 
-        commit_download_part(&part, &target, &expected, Some(bytes.len() as u64)).unwrap();
+        commit_download_part(&part, &target, &expected, Some(bytes.len() as u64), None).unwrap();
 
         assert_eq!(fs::read(&target).unwrap(), bytes);
         assert!(!part.exists());
@@ -1064,16 +1064,31 @@ mod tests {
         fs::write(&part, bytes).unwrap();
         let expected = format!("{:x}", Sha1::digest(bytes));
 
+        let cache_root = dir.path().join("cache").join("mojang");
         assert!(!verify_existing_download_destination(
             &target,
             &expected,
-            Some(bytes.len() as u64)
+            Some(bytes.len() as u64),
+            Some(&cache_root)
         )
         .unwrap());
-        commit_download_part(&part, &target, &expected, Some(bytes.len() as u64)).unwrap();
+        commit_download_part(&part, &target, &expected, Some(bytes.len() as u64), Some(&cache_root)).unwrap();
 
         assert_eq!(fs::read(&target).unwrap(), bytes);
         assert!(!part.exists());
+    }
+
+    #[test]
+    fn internal_cache_requires_canonical_root_and_rejects_parent_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_root = dir.path().join("cache").join("mojang");
+        fs::create_dir_all(&cache_root).unwrap();
+        let canonical_root = fs::canonicalize(&cache_root).unwrap();
+        let inside = canonical_root.join("assets").join("objects").join("ab").join("object");
+        let outside = dir.path().join("other").join("object");
+        assert!(is_internal_mojang_cache(&inside, Some(&canonical_root)));
+        assert!(!is_internal_mojang_cache(&canonical_root.join("../other/object"), Some(&canonical_root)));
+        assert!(!is_internal_mojang_cache(&outside, Some(&canonical_root)));
     }
 
     #[test]
@@ -1085,7 +1100,7 @@ mod tests {
         fs::write(&part, b"expected bytes!!").unwrap();
         let expected = format!("{:x}", Sha1::digest(b"expected bytes!!"));
 
-        let error = commit_download_part(&part, &target, &expected, Some(16)).unwrap_err();
+        let error = commit_download_part(&part, &target, &expected, Some(16), None).unwrap_err();
         assert!(matches!(error, GameError::IntegrityMismatch(_)), "{error}");
         assert_eq!(fs::read(&target).unwrap(), b"user-owned bytes");
         assert!(!part.exists());
