@@ -255,10 +255,15 @@ pub fn server_get_status(state: State<'_, ServerOpsState>, server_id: String) ->
 #[tauri::command]
 pub async fn server_start(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String) -> Result<(), String> {
     let p = paths(&app, &server_id)?;
-    let plan = build_forge_1201_plan(&p.server_pack, &p.root, None).map_err(map_core_error)?;
-    let properties_path = plan.working_directory.join("server.properties");
-    let managed = load_managed_server_properties(&properties_path).map_err(map_core_error)?;
-    update_server_properties(&properties_path, &managed, &p.backups).map_err(map_core_error)?;
+    let plan = tauri::async_runtime::spawn_blocking(move || {
+        let plan = build_forge_1201_plan(&p.server_pack, &p.root, None).map_err(map_core_error)?;
+        let properties_path = plan.working_directory.join("server.properties");
+        let managed = load_managed_server_properties(&properties_path).map_err(map_core_error)?;
+        update_server_properties(&properties_path, &managed, &p.backups).map_err(map_core_error)?;
+        Ok::<_, String>(plan)
+    })
+    .await
+    .map_err(|error| format!("SERVER_PREPARE_WORKER: {error}"))??;
     let manager = manager_for(&state, &server_id)?;
     {
         let mut statuses = state.statuses.lock().map_err(|_| "SERVER_STATUS_LOCK: poisoned".to_string())?;
