@@ -657,10 +657,18 @@ fn validate_local_mod_metadata(path: &Path) -> Result<u64, String> {
     Ok(metadata.len())
 }
 
+fn local_import_cancelled(
+    cancelled: &AtomicBool,
+    stop: Option<&AtomicBool>,
+) -> bool {
+    cancelled.load(Ordering::Relaxed) || stop.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
 /// Hash source bytes; do not accept link/reparse-point mod inputs.
 fn observed_hashes_cancelled(
     path: &Path,
     cancelled: &AtomicBool,
+    stop: Option<&AtomicBool>,
 ) -> Result<(u64, String, String), String> {
     no_symlink_ancestors(path)?;
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
@@ -676,7 +684,7 @@ fn observed_hashes_cancelled(
     let mut seen = 0u64;
     let mut buf = [0u8; 65536];
     loop {
-        if cancelled.load(Ordering::Relaxed) {
+        if local_import_cancelled(cancelled, stop) {
             return Err("Local import cancelled".into());
         }
         let n = input.read(&mut buf).map_err(|e| e.to_string())?;
@@ -710,6 +718,7 @@ fn copy_verified_local_mod(
     target: &Path,
     expected: (u64, &str, &str),
     cancelled: &AtomicBool,
+    stop: &AtomicBool,
 ) -> Result<(), String> {
     no_symlink_ancestors(source)?;
     no_symlink_ancestors(target)?;
@@ -733,7 +742,7 @@ fn copy_verified_local_mod(
         let mut copied = 0u64;
         let mut buffer = [0u8; 64 * 1024];
         loop {
-            if cancelled.load(Ordering::SeqCst) {
+            if local_import_cancelled(cancelled, Some(stop)) {
                 return Err("local mod copy cancelled".into());
             }
             let count = input.read(&mut buffer).map_err(|e| e.to_string())?;
@@ -773,7 +782,9 @@ fn copy_verified_local_mod(
     drop(output);
 
     let result = result.and_then(|()| {
-        if observed_hashes(target)? != expected_to_owned(expected) {
+        if observed_hashes_cancelled(target, cancelled, Some(stop))?
+            != expected_to_owned(expected)
+        {
             return Err("destination digest differs from copied source".into());
         }
         Ok(())
@@ -784,15 +795,8 @@ fn copy_verified_local_mod(
     result
 }
 
-fn observed_hashes_cancelled(
-    path: &Path,
-    cancelled: &AtomicBool,
-) -> Result<(u64, String, String), String> {
-    observed_hashes_cancelled(path, &AtomicBool::new(false))
-}
-
 fn observed_hashes(path: &Path) -> Result<(u64, String, String), String> {
-    observed_hashes_cancelled(path, &AtomicBool::new(false))
+    observed_hashes_cancelled(path, &AtomicBool::new(false), None)
 }
 
 fn expected_to_owned(expected: (u64, &str, &str)) -> (u64, String, String) {
@@ -823,7 +827,7 @@ fn bounded_local_import_map<T, R, F>(
 where
     T: Sync,
     R: Send,
-    F: Fn(&T) -> Result<R, String> + Sync,
+    F: Fn(&T, &AtomicBool) -> Result<R, String> + Sync,
 {
     if items.is_empty() {
         return Ok(Vec::new());
@@ -852,7 +856,7 @@ where
                 let Some(item) = items.get(index) else {
                     break;
                 };
-                match operation(item) {
+                match operation(item, stop) {
                     Ok(value) => {
                         let mut slots = results
                             .lock()
@@ -860,13 +864,13 @@ where
                         slots[index] = Some(value);
                     }
                     Err(error) => {
-                        stop.store(true, Ordering::SeqCst);
                         let mut slot = first_error
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if slot.is_none() {
                             *slot = Some(error);
                         }
+                        stop.store(true, Ordering::SeqCst);
                         break;
                     }
                 }
@@ -894,6 +898,7 @@ where
 fn observed_sha1_regular_file_cancelled(
     path: &Path,
     cancelled: &AtomicBool,
+    stop: Option<&AtomicBool>,
 ) -> Result<(u64, String), String> {
     no_symlink_ancestors(path)?;
     let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
@@ -908,7 +913,7 @@ fn observed_sha1_regular_file_cancelled(
     let mut total = 0u64;
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        if cancelled.load(Ordering::Relaxed) {
+        if local_import_cancelled(cancelled, stop) {
             return Err("Local import cancelled".into());
         }
         let count = input.read(&mut buffer).map_err(|error| error.to_string())?;
@@ -929,15 +934,8 @@ fn observed_sha1_regular_file_cancelled(
     Ok((total, format!("{:x}", digest.finalize())))
 }
 
-fn observed_sha1_regular_file_cancelled(
-    path: &Path,
-    cancelled: &AtomicBool,
-) -> Result<(u64, String), String> {
-    observed_sha1_regular_file_cancelled(path, &AtomicBool::new(false))
-}
-
 fn observed_sha1_regular_file(path: &Path) -> Result<(u64, String), String> {
-    observed_sha1_regular_file_cancelled(path, &AtomicBool::new(false))
+    observed_sha1_regular_file_cancelled(path, &AtomicBool::new(false), None)
 }
 
 fn mojang_asset_hash_name(name: &str, prefix: &str) -> bool {
@@ -1085,8 +1083,9 @@ fn import_one_curseforge_mojang_object(
     target: &Path,
     expected_sha1: &str,
     cancelled: &AtomicBool,
+    stop: &AtomicBool,
 ) -> Result<bool, String> {
-    if cancelled.load(Ordering::Relaxed) {
+    if local_import_cancelled(cancelled, Some(stop)) {
         return Err("Local import cancelled".into());
     }
     no_symlink_ancestors(source)?;
@@ -1102,7 +1101,7 @@ fn import_one_curseforge_mojang_object(
                     target.display()
                 ));
             }
-            if observed_sha1_regular_file_cancelled(target, cancelled)?.1 == expected_sha1 {
+            if observed_sha1_regular_file_cancelled(target, cancelled, Some(stop))?.1 == expected_sha1 {
                 return Ok(false);
             }
         }
@@ -1115,7 +1114,7 @@ fn import_one_curseforge_mojang_object(
         .ok_or("invalid Mojang cache object parent")?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     no_symlink_ancestors(parent)?;
-    if observed_sha1_regular_file_cancelled(source, cancelled)?.1 != expected_sha1 {
+    if observed_sha1_regular_file_cancelled(source, cancelled, Some(stop))?.1 != expected_sha1 {
         return Err(format!(
             "CurseForge Mojang source SHA-1 mismatch: {}",
             source.display()
@@ -1140,7 +1139,7 @@ fn import_one_curseforge_mojang_object(
                 let mut total = 0u64;
                 let mut buffer = [0u8; 64 * 1024];
                 loop {
-                    if cancelled.load(Ordering::Relaxed) {
+                    if local_import_cancelled(cancelled, Some(stop)) {
                         return Err("Local import cancelled".into());
                     }
                     let count = input.read(&mut buffer).map_err(|e| e.to_string())?;
@@ -1236,11 +1235,11 @@ fn reuse_local_curseforge_mojang_assets(
         &objects,
         local_import_workers(),
         cancelled,
-        |(source, target, hash)| match import_one_curseforge_mojang_object(
-            source, target, hash, cancelled,
+        |(source, target, hash), stop| match import_one_curseforge_mojang_object(
+            source, target, hash, cancelled, stop,
         ) {
             Ok(imported) => Ok(imported),
-            Err(error) if cancelled.load(Ordering::Relaxed) => Err(error),
+            Err(error) if local_import_cancelled(cancelled, Some(stop)) => Err(error),
             Err(error) => {
                 eprintln!(
                     "[curseforge-import] skipping invalid Mojang object {}: {}",
@@ -1354,9 +1353,12 @@ pub fn stage_installed_curseforge(
         .map(|(_, _, _, name)| installed_profile.join("mods").join(name))
         .collect::<Vec<_>>();
     let observed =
-        bounded_local_import_map(&mod_sources, local_import_workers(), cancelled, |source| {
-            observed_hashes_cancelled(source, cancelled)
-        })?;
+        bounded_local_import_map(
+            &mod_sources,
+            local_import_workers(),
+            cancelled,
+            |source, stop| observed_hashes_cancelled(source, cancelled, Some(stop)),
+        )?;
     let mut preview = Vec::with_capacity(names.len());
     let mut total = 0u64;
     for ((project_id, file_id, required, name), (bytes, local_sha1, observed_sha256)) in
@@ -1391,7 +1393,7 @@ pub fn stage_installed_curseforge(
         &preview,
         local_import_workers(),
         cancelled,
-        |(project_id, file_id, required, name, bytes, local_sha1, observed_sha256)| {
+        |(project_id, file_id, required, name, bytes, local_sha1, observed_sha256), stop| {
             let target = target_mods.join(name);
             no_symlink_ancestors(&target)?;
             let source = installed_profile.join("mods").join(name);
@@ -1400,6 +1402,7 @@ pub fn stage_installed_curseforge(
                 &target,
                 (*bytes, local_sha1, observed_sha256),
                 cancelled,
+                stop,
             )
             .map_err(|error| format!("Local mod changed during copy ({name}): {error}"))?;
             Ok(VerifiedModReceipt {
