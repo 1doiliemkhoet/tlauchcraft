@@ -314,6 +314,7 @@ fn network_client() -> Result<Client, String> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(6))
+        .pool_max_idle_per_host(16)
         .build()
         .map_err(|e| e.to_string())
 }
@@ -476,7 +477,7 @@ fn forge_maven_response_diagnostic(
 /// Downloads only an exact canonical URL whose digest came from pinned Forge/Mojang metadata.
 /// Redirects remain disabled and existing invalid cache artifacts are never overwritten.
 #[allow(clippy::too_many_arguments)]
-fn fetch_verified(
+fn fetch_verified<F>(
     client: &Client,
     ipv4_client: &Client,
     prefer_ipv4: &AtomicBool,
@@ -486,14 +487,17 @@ fn fetch_verified(
     size: Option<u64>,
     limit: u64,
     cancelled: &AtomicBool,
-    metrics: &mut crate::metrics::ImportMetrics,
-) -> Result<(), String> {
+    record_cache: F,
+) -> Result<(), String>
+where
+    F: FnOnce(bool),
+{
     if cancelled.load(Ordering::SeqCst) {
         return Err("official Forge install cancelled".into());
     }
     no_symlink(target)?;
     if fs::symlink_metadata(target).is_ok() {
-        metrics.record_cache(crate::metrics::ImportPhase::Download, true);
+        record_cache(true);
         return verify(target, sha1, size, limit);
     }
     let parsed =
@@ -509,7 +513,7 @@ fn fetch_verified(
     {
         return Err("noncanonical Forge Maven URL rejected".into());
     }
-    metrics.record_cache(crate::metrics::ImportPhase::Download, false);
+    record_cache(false);
 
     // Each attempt covers connect, response body, checksum, and publish. A truncated body
     // is a retryable transport failure; once IPv4 succeeds, the session preference is sticky.
@@ -764,7 +768,7 @@ pub fn prepare_official_windows_1165_with_metrics(
         None,
         32 * 1024 * 1024,
         cancelled,
-        metrics,
+        |hit| metrics.record_cache(crate::metrics::ImportPhase::Download, hit),
     )?;
     let profile_json = installer_json(&installer, "install_profile.json")?;
     let derived_text = installer_json(&installer, "version.json")?;
@@ -800,33 +804,31 @@ pub fn prepare_official_windows_1165_with_metrics(
     let stop_artifacts = AtomicBool::new(false);
     let artifact_error = Mutex::new(None::<String>);
     let artifact_results = Mutex::new(Vec::<VerifiedProcessorJar>::new());
-    let metrics_lock = Mutex::new(metrics);
     let client = &client;
     let ipv4_client = &ipv4_client;
     let prefer_ipv4 = &prefer_ipv4;
     let artifact_tasks = &artifact_tasks;
     let workers = 8usize.min(artifact_tasks.len());
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let next_artifact = &next_artifact;
-            let stop_artifacts = &stop_artifacts;
-            let artifact_error = &artifact_error;
-            let artifact_results = &artifact_results;
-            let metrics_lock = &metrics_lock;
-            scope.spawn(move || loop {
-                if cancelled.load(Ordering::SeqCst) || stop_artifacts.load(Ordering::Relaxed) {
-                    break;
-                }
-                let index = next_artifact.fetch_add(1, Ordering::Relaxed);
-                let Some((coordinate, destination, url, sha1, size)) = artifact_tasks.get(index)
-                else {
-                    break;
-                };
-                let download_result = {
-                    let mut metrics = metrics_lock
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    fetch_verified(
+    {
+        let metrics_lock = Mutex::new(&mut *metrics);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let next_artifact = &next_artifact;
+                let stop_artifacts = &stop_artifacts;
+                let artifact_error = &artifact_error;
+                let artifact_results = &artifact_results;
+                let metrics_lock = &metrics_lock;
+                scope.spawn(move || loop {
+                    if cancelled.load(Ordering::SeqCst) || stop_artifacts.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let index = next_artifact.fetch_add(1, Ordering::Relaxed);
+                    let Some((coordinate, destination, url, sha1, size)) =
+                        artifact_tasks.get(index)
+                    else {
+                        break;
+                    };
+                    let download_result = fetch_verified(
                         client,
                         ipv4_client,
                         prefer_ipv4,
@@ -836,32 +838,36 @@ pub fn prepare_official_windows_1165_with_metrics(
                         Some(*size),
                         MAX_LIB,
                         cancelled,
-                        &mut metrics,
-                    )
-                };
-                if let Err(error) = download_result {
-                    stop_artifacts.store(true, Ordering::SeqCst);
-                    let mut slot = artifact_error
+                        |hit| {
+                            metrics_lock
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .record_cache(crate::metrics::ImportPhase::Download, hit);
+                        },
+                    );
+                    if let Err(error) = download_result {
+                        stop_artifacts.store(true, Ordering::SeqCst);
+                        let mut slot = artifact_error
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if slot.is_none() {
+                            *slot = Some(error);
+                        }
+                        break;
+                    }
+                    let mut results = artifact_results
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if slot.is_none() {
-                        *slot = Some(error);
-                    }
-                    break;
-                }
-                let mut results = artifact_results
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                results.push(VerifiedProcessorJar {
-                    coordinate: coordinate.clone(),
-                    path: destination.clone(),
-                    sha1: sha1.clone(),
-                    source: url.clone(),
+                    results.push(VerifiedProcessorJar {
+                        coordinate: coordinate.clone(),
+                        path: destination.clone(),
+                        sha1: sha1.clone(),
+                        source: url.clone(),
+                    });
                 });
-            });
-        }
-    });
-    drop(metrics_lock);
+            }
+        });
+    }
     if let Some(error) = artifact_error
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1362,6 +1368,22 @@ mod tests {
         assert!(second.exists());
         fs::remove_file(first).unwrap();
         fs::remove_file(second).unwrap();
+    }
+
+    #[test]
+    fn replace_forge_cache_file_clears_readonly_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("forge-lib.jar");
+        let part = temp.path().join(".forge-lib.jar.part");
+        fs::write(&target, b"old-readonly-bytes").unwrap();
+        let mut perms = fs::metadata(&target).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&target, perms).unwrap();
+        fs::write(&part, b"new-verified-bytes").unwrap();
+
+        replace_forge_cache_file(&part, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new-verified-bytes");
+        assert!(!part.exists());
     }
 
     #[test]

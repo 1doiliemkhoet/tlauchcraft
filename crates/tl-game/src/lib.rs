@@ -389,6 +389,12 @@ fn is_internal_mojang_cache(path: &Path, allowed_cache_root: Option<&Path>) -> b
     let Some(root) = allowed_cache_root else {
         return false;
     };
+    if root
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return false;
+    }
     let Some(root_parent) = root.parent() else {
         return false;
     };
@@ -399,6 +405,7 @@ fn is_internal_mojang_cache(path: &Path, allowed_cache_root: Option<&Path>) -> b
             .file_name()
             .is_some_and(|name| name.eq_ignore_ascii_case("cache"))
         || ensure_no_symlink_ancestors(root).is_err()
+        || ensure_no_symlink_ancestors(path).is_err()
     {
         return false;
     }
@@ -407,10 +414,28 @@ fn is_internal_mojang_cache(path: &Path, allowed_cache_root: Option<&Path>) -> b
     else {
         return false;
     };
-    let Ok(canonical_parent) = fs::canonicalize(parent) else {
+    if filename == "." || filename == ".." {
+        return false;
+    }
+    let mut existing = parent;
+    let mut missing_tail = Vec::new();
+    while fs::symlink_metadata(existing).is_err() {
+        let Some(name) = existing.file_name() else {
+            return false;
+        };
+        missing_tail.push(name.to_os_string());
+        let Some(next_parent) = existing.parent() else {
+            return false;
+        };
+        existing = next_parent;
+    }
+    let Ok(mut resolved_parent) = fs::canonicalize(existing) else {
         return false;
     };
-    filename != "." && canonical_parent.starts_with(canonical_root)
+    for segment in missing_tail.into_iter().rev() {
+        resolved_parent.push(segment);
+    }
+    resolved_parent.starts_with(canonical_root)
 }
 
 /// Replace only a previously validated cache object. Retry transient Windows
@@ -1218,6 +1243,41 @@ mod tests {
             Some(&canonical_root)
         ));
         assert!(!is_internal_mojang_cache(&outside, Some(&canonical_root)));
+        assert!(!is_internal_mojang_cache(&inside, None));
+        let fake_root = dir.path().join("other").join("mojang");
+        fs::create_dir_all(&fake_root).unwrap();
+        assert!(!is_internal_mojang_cache(
+            &fake_root.join("object"),
+            Some(&fake_root)
+        ));
+    }
+
+    #[test]
+    fn corrupt_readonly_internal_mojang_cache_is_atomically_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_root = dir.path().join("cache").join("mojang");
+        let target = cache_root.join("libraries").join("demo.jar");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, b"corrupt readonly data").unwrap();
+        let mut perms = fs::metadata(&target).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&target, perms).unwrap();
+
+        let part = target.with_extension("part");
+        let bytes = b"fresh verified jar bytes";
+        fs::write(&part, bytes).unwrap();
+        let expected = format!("{:x}", Sha1::digest(bytes));
+
+        commit_download_part(
+            &part,
+            &target,
+            &expected,
+            Some(bytes.len() as u64),
+            Some(&cache_root),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        assert!(!part.exists());
     }
 
     #[test]

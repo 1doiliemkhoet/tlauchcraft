@@ -84,15 +84,14 @@ fn copy_verified(
     let parent = target.parent().ok_or("no destination parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     safe_ancestors(parent)?;
-    let mut input = File::open(source).map_err(|e| e.to_string())?;
     match fs::hard_link(source, &target) {
         Ok(()) => return verify_bytes(&target, sha1, bytes),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             return verify_bytes(&target, sha1, bytes);
         }
-        Err(error) if matches!(error.raw_os_error(), Some(17 | 18)) => {}
-        Err(error) => return Err(error.to_string()),
+        Err(_) => {}
     }
+    let mut input = File::open(source).map_err(|e| e.to_string())?;
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -407,6 +406,42 @@ mod tests {
             b"tampered"
         );
         assert!(copy_verified(&input, &stage, "../escape", &sha, 8).is_err());
+    }
+
+    #[test]
+    fn copy_many_verified_copies_in_parallel_and_honors_cancel() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let stage = root.join("parallel.staging");
+        fs::create_dir(&stage).unwrap();
+
+        let mut tasks = Vec::new();
+        for index in 0..12 {
+            let source = root.join(format!("lib-{index}.jar"));
+            let payload = format!("verified-jar-payload-{index}");
+            fs::write(&source, payload.as_bytes()).unwrap();
+            let sha = format!("{:x}", Sha1::digest(payload.as_bytes()));
+            tasks.push((
+                source,
+                format!("libraries/example/lib-{index}.jar"),
+                sha,
+                payload.len() as u64,
+            ));
+        }
+
+        copy_many_verified(&tasks, &stage, &AtomicBool::new(false)).unwrap();
+        for index in 0..12 {
+            let copied = stage.join(format!("libraries/example/lib-{index}.jar"));
+            assert_eq!(
+                fs::read(copied).unwrap(),
+                format!("verified-jar-payload-{index}").as_bytes()
+            );
+        }
+
+        let cancelled_stage = root.join("cancelled.staging");
+        fs::create_dir(&cancelled_stage).unwrap();
+        assert!(copy_many_verified(&tasks, &cancelled_stage, &AtomicBool::new(true)).is_err());
+        assert!(!cancelled_stage.join("libraries").exists());
     }
 
     #[test]

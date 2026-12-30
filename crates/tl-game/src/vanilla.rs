@@ -1246,7 +1246,7 @@ mod tests {
         let maximum = AtomicUsize::new(0);
         let cancelled = AtomicBool::new(false);
 
-        run_bounded_downloads(&files, 24, &cancelled, |_file| {
+        run_bounded_downloads(&files, 24, &cancelled, |_file, _stop| {
             let current = active.fetch_add(1, Ordering::SeqCst) + 1;
             maximum.fetch_max(current, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(10));
@@ -1273,12 +1273,45 @@ mod tests {
             .collect::<Vec<_>>();
         let cancelled = AtomicBool::new(true);
         let invoked = AtomicUsize::new(0);
-        let result = run_bounded_downloads(&files, 24, &cancelled, |_file| {
+        let result = run_bounded_downloads(&files, 24, &cancelled, |_file, _stop| {
             invoked.fetch_add(1, Ordering::SeqCst);
             Ok(())
         });
         assert!(matches!(result, Err(GameError::Cancelled)));
         assert_eq!(invoked.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn mojang_download_worker_pool_stops_scheduling_after_first_error() {
+        let files = (0..16)
+            .map(|index| PlannedFile {
+                role: FileRole::AssetObject,
+                url: "https://resources.download.minecraft.net/00/fixture".into(),
+                sha1: format!("{index:040x}"),
+                size: Some(1),
+                target: PathBuf::from(format!("assets/objects/{index}/fixture")),
+            })
+            .collect::<Vec<_>>();
+        let cancelled = AtomicBool::new(false);
+        let invoked = AtomicUsize::new(0);
+        let result = run_bounded_downloads(&files, 4, &cancelled, |file, stop| {
+            invoked.fetch_add(1, Ordering::SeqCst);
+            if file.target.ends_with("0/fixture") {
+                return Err(GameError::NetworkFailure("simulated failure".into()));
+            }
+            for _ in 0..40 {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(GameError::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        });
+        assert!(matches!(
+            result,
+            Err(GameError::NetworkFailure(ref message)) if message == "simulated failure"
+        ));
+        assert!(invoked.load(Ordering::SeqCst) < files.len());
     }
 
     #[test]

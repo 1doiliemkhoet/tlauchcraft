@@ -1143,7 +1143,7 @@ fn import_one_curseforge_mojang_object(
         }
         match fs::hard_link(source, &part) {
             Ok(()) => {}
-            Err(error) if matches!(error.raw_os_error(), Some(17 | 18)) => {
+            Err(_) => {
                 let mut input = File::open(source).map_err(|e| e.to_string())?;
                 let mut output = OpenOptions::new()
                     .write(true)
@@ -1183,7 +1183,6 @@ fn import_one_curseforge_mojang_object(
                     ));
                 }
             }
-            Err(error) => return Err(error.to_string()),
         }
         let source_after = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
         if !source_after.file_type().is_file() || source_after.len() != source_before.len() {
@@ -1843,5 +1842,58 @@ mod tests {
     fn unsafe_filename_refused() {
         let bad: LocalProfile = serde_json::from_str(r#"{"installedAddons":[{"addonID":12,"installedFile":{"id":34,"fileName":"../evil.jar"}}]}"#).unwrap();
         assert!(checked_names(&bad, &pack()).is_err());
+    }
+
+    #[test]
+    fn bounded_local_import_map_preserves_order_and_honors_cancellation() {
+        assert!((4..=8).contains(&local_import_workers()));
+        let items: Vec<usize> = (0..16).collect();
+        let doubled = bounded_local_import_map(
+            &items,
+            local_import_workers(),
+            &AtomicBool::new(false),
+            |value, _stop| Ok(value * 2),
+        )
+        .unwrap();
+        assert_eq!(doubled, (0..16).map(|value| value * 2).collect::<Vec<_>>());
+
+        let invoked = AtomicUsize::new(0);
+        let cancelled = bounded_local_import_map(
+            &items,
+            local_import_workers(),
+            &AtomicBool::new(true),
+            |value, _stop| {
+                invoked.fetch_add(1, Ordering::SeqCst);
+                Ok(*value)
+            },
+        );
+        assert!(cancelled.is_err());
+        assert_eq!(invoked.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn local_curseforge_mojang_asset_reuse_honors_cancellation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("CurseForge").join("Minecraft");
+        let installed_profile = root.join("Instances").join("TestPack");
+        let bytes = b"valid local asset bytes for cancel test";
+        let hash = format!("{:x}", Sha1::digest(bytes));
+        let source = root
+            .join("Install/assets/objects")
+            .join(&hash[..2])
+            .join(&hash);
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, bytes).unwrap();
+
+        let data_root = temp.path().join("launcher-data");
+        let stage = data_root.join("instances").join("local-run.staging");
+        fs::create_dir_all(stage.parent().unwrap()).unwrap();
+
+        let result = reuse_local_curseforge_mojang_assets(
+            &installed_profile,
+            &stage,
+            &AtomicBool::new(true),
+        );
+        assert!(result.is_err());
     }
 }

@@ -11,7 +11,7 @@ use std::{
     io::{Read, Write},
     path::Path,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex,
     },
 };
@@ -79,6 +79,7 @@ pub fn validate_install_files(version: &Value, root: &Path) -> Result<usize, Gam
     let mut files = planned;
     files.extend(plan_asset_objects(&asset_index, root)?);
     let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
     let first_error = Mutex::new(None::<GameError>);
     let files = &files;
     let workers = std::thread::available_parallelism()
@@ -88,8 +89,12 @@ pub fn validate_install_files(version: &Value, root: &Path) -> Result<usize, Gam
     std::thread::scope(|scope| {
         for _ in 0..workers {
             let next = &next;
+            let stop = &stop;
             let first_error = &first_error;
             scope.spawn(move || loop {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 let index = next.fetch_add(1, Ordering::Relaxed);
                 let Some(file) = files.get(index) else { break };
                 if let Err(error) = attest(file) {
@@ -99,6 +104,7 @@ pub fn validate_install_files(version: &Value, root: &Path) -> Result<usize, Gam
                     if slot.is_none() {
                         *slot = Some(error);
                     }
+                    stop.store(true, Ordering::SeqCst);
                     break;
                 }
             });
@@ -214,5 +220,65 @@ mod tests {
         let recorded: Value = serde_json::from_slice(&fs::read(evidence).unwrap()).unwrap();
         assert_eq!(recorded["worlds_found"], 1);
         assert_eq!(recorded["world_reopened_verified"], false);
+    }
+
+    #[test]
+    fn validate_install_files_verifies_complete_install_and_fails_on_corruption() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let client_bytes = b"vanilla client jar";
+        let client_sha = format!("{:x}", Sha1::digest(client_bytes));
+        let client_path = root.join("versions/1.20.1/1.20.1.jar");
+        fs::create_dir_all(client_path.parent().unwrap()).unwrap();
+        fs::write(&client_path, client_bytes).unwrap();
+
+        let asset_a = b"asset-object-a";
+        let hash_a = format!("{:x}", Sha1::digest(asset_a));
+        let path_a = root.join("assets/objects").join(&hash_a[..2]).join(&hash_a);
+        fs::create_dir_all(path_a.parent().unwrap()).unwrap();
+        fs::write(&path_a, asset_a).unwrap();
+
+        let asset_b = b"asset-object-b";
+        let hash_b = format!("{:x}", Sha1::digest(asset_b));
+        let path_b = root.join("assets/objects").join(&hash_b[..2]).join(&hash_b);
+        fs::create_dir_all(path_b.parent().unwrap()).unwrap();
+        fs::write(&path_b, asset_b).unwrap();
+
+        let index_json = json!({
+            "objects": {
+                "a.txt": { "hash": hash_a, "size": asset_a.len() },
+                "b.txt": { "hash": hash_b, "size": asset_b.len() }
+            }
+        });
+        let index_bytes = serde_json::to_vec(&index_json).unwrap();
+        let index_sha = format!("{:x}", Sha1::digest(&index_bytes));
+        let index_path = root.join("assets/indexes/5.json");
+        fs::create_dir_all(index_path.parent().unwrap()).unwrap();
+        fs::write(&index_path, &index_bytes).unwrap();
+
+        let version = json!({
+            "id": "1.20.1",
+            "downloads": {
+                "client": {
+                    "url": "https://piston-data.mojang.com/client.jar",
+                    "sha1": client_sha,
+                    "size": client_bytes.len()
+                }
+            },
+            "assetIndex": {
+                "id": "5",
+                "url": "https://piston-meta.mojang.com/5.json",
+                "sha1": index_sha,
+                "size": index_bytes.len()
+            },
+            "libraries": []
+        });
+
+        assert_eq!(validate_install_files(&version, root).unwrap(), 4);
+        fs::write(&path_b, b"tampered-asset").unwrap();
+        assert!(matches!(
+            validate_install_files(&version, root),
+            Err(GameError::IntegrityMismatch(_))
+        ));
     }
 }
