@@ -1201,6 +1201,29 @@ mod tests {
     }
 
     #[test]
+    fn forge_download_parts_are_unique_when_stale_parts_exist() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("library.jar");
+        let (first, first_file) = create_unique_forge_part(temp.path(), &target).unwrap();
+        drop(first_file);
+        let (second, second_file) = create_unique_forge_part(temp.path(), &target).unwrap();
+        drop(second_file);
+        assert_ne!(first, second);
+        assert!(first.exists());
+        assert!(second.exists());
+        fs::remove_file(first).unwrap();
+        fs::remove_file(second).unwrap();
+    }
+
+    #[test]
+    fn ipv4_fallback_is_limited_to_forge_maven_timeout_or_not_found() {
+        assert!(should_retry_maven_via_ipv4(Some("maven.minecraftforge.net"), None, true));
+        assert!(should_retry_maven_via_ipv4(Some("maven.minecraftforge.net"), Some(reqwest::StatusCode::NOT_FOUND), false));
+        assert!(!should_retry_maven_via_ipv4(Some("repo.maven.apache.org"), None, true));
+        assert!(!should_retry_maven_via_ipv4(Some("maven.minecraftforge.net"), Some(reqwest::StatusCode::FORBIDDEN), false));
+    }
+
+    #[test]
     fn processor_cache_lock_wait_observes_cancellation() {
         use std::sync::{atomic::AtomicBool, Arc};
         let temp = tempfile::tempdir().unwrap();
