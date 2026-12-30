@@ -250,7 +250,9 @@ fn build_argfile_args(root: &Path, win_args: &Path, universe_root: &Path) -> Res
         "@user_jvm_args.txt".into(),
         format!("@{relative}"),
         "--universe".into(),
-        strip_windows_verbatim_prefix(universe_root).to_string_lossy().into_owned(),
+        strip_windows_verbatim_prefix(universe_root)
+            .to_string_lossy()
+            .into_owned(),
         "nogui".into(),
     ])
 }
