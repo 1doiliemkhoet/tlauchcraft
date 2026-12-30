@@ -394,7 +394,6 @@ impl ServerOpsState {
 mod tests {
     use super::*;
     #[test]
-    #[test]
     fn log_ipc_returns_only_the_newest_bounded_tail_and_truncates_long_lines() {
         let mut logs = VecDeque::new();
         for index in 0..(MAX_IPC_LOG_LINES + 25) {
