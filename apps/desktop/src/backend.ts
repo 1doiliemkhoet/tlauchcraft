@@ -155,9 +155,10 @@ export function safePercent(value?: number | null): number | undefined { return 
 
 export type DedicatedProcessState = 'Stopped' | 'Starting' | 'Running' | 'Stopping' | 'Crashed' | 'OomDetected';
 export type DedicatedServerManifest = { schema_version:number; server_id:string; display_name:string; minecraft_version:string; loader:string; created_unix_ms:number };
-export type DedicatedServerDetails = { manifest:DedicatedServerManifest; java_17_available:boolean };
+export type DedicatedServerDetails = { manifest:DedicatedServerManifest; java_17_available:boolean; java_17_checked:boolean };
 export type DedicatedServerStatus = { server_id:string; state:DedicatedProcessState };
-export type DedicatedServerLog = { stream:string; line:string };
+export type DedicatedServerLog = { sequence:number; stream:string; line:string };
+export type DedicatedServerLogDelta = { next_sequence:number; logs:DedicatedServerLog[] };
 export type DedicatedServerPlayer = { uuid:string; username:string|null };
 export type DedicatedServerBackup = { backup_id:string; created_at:number; files_count:number; total_bytes:number; status:string };
 export type DedicatedImportProgress = { server_id:string; stage:string; entries_processed:number; total_entries:number; bytes_extracted:number };
@@ -175,6 +176,8 @@ export const dedicatedServer = {
   stop: (serverId:string) => invoke<void>('server_stop',{serverId}),
   command: (serverId:string, command:string) => invoke<void>('server_send_command',{serverId,command}),
   logs: (serverId:string) => invoke<DedicatedServerLog[]>('server_get_logs',{serverId}),
+  logsSince: (serverId:string, afterSequence:number) => invoke<DedicatedServerLogDelta>('server_get_logs_since',{serverId,afterSequence}),
+  discoverJava17: () => invoke<boolean>('server_discover_java17'),
   updateConfig: (serverId:string, config:{bind:string;port:number;trustedLan:boolean;viewDistance:number;simulationDistance:number;onlineMode:boolean}) =>
     invoke<string>('server_update_config',{serverId,...config}),
   players: (serverId:string) => invoke<DedicatedServerPlayer[]>('server_get_players',{serverId}),

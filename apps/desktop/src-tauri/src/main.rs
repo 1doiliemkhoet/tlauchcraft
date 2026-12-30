@@ -41,16 +41,20 @@ fn open_store() -> Result<SqliteStore, CoreError> {
 
 // Typed Rust payloads come from Foundation, not duplicated in desktop.
 #[tauri::command]
-fn profile_list() -> Result<Vec<OfflineProfile>, String> {
-    open_store().and_then(|store| store.list_profiles()).map_err(|e| e.to_string())
+async fn profile_list() -> Result<Vec<OfflineProfile>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        open_store().and_then(|store| store.list_profiles()).map_err(|e| e.to_string())
+    }).await.map_err(|e| format!("Profile list worker failed: {e}"))?
 }
 
 #[tauri::command]
-fn profile_create(username: String) -> Result<OfflineProfile, String> {
-    let profile = OfflineProfile::new(username).map_err(|e| e.to_string())?;
-    let mut store = open_store().map_err(|e| e.to_string())?;
-    store.create_profile(&profile).map_err(|e| e.to_string())?;
-    Ok(profile)
+async fn profile_create(username: String) -> Result<OfflineProfile, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile = OfflineProfile::new(username).map_err(|e| e.to_string())?;
+        let mut store = open_store().map_err(|e| e.to_string())?;
+        store.create_profile(&profile).map_err(|e| e.to_string())?;
+        Ok(profile)
+    }).await.map_err(|e| format!("Profile create worker failed: {e}"))?
 }
 
 /// Reconcile only crash-interrupted native Forge publish intents, never
@@ -81,12 +85,14 @@ async fn instance_list() -> Result<Vec<GameInstance>, String> {
 
 /// Inspection is read-only; never extracts, installs, or launches modpack payloads.
 #[tauri::command]
-fn pack_inspect(archive_path: String) -> Result<PackMetadata, String> {
-    let path = Path::new(&archive_path);
-    if !path.is_absolute() || !path.is_file() {
-        return Err("archive must be an existing absolute file".into());
-    }
-    inspect_archive(path).map_err(|e| e.to_string())
+async fn pack_inspect(archive_path: String) -> Result<PackMetadata, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = Path::new(&archive_path);
+        if !path.is_absolute() || !path.is_file() {
+            return Err("archive must be an existing absolute file".into());
+        }
+        inspect_archive(path).map_err(|e| e.to_string())
+    }).await.map_err(|e| format!("Pack inspection worker failed: {e}"))?
 }
 
 #[tauri::command]
@@ -113,8 +119,9 @@ async fn java_detect_8() -> Result<Option<java_settings::JavaDetection>, String>
 /// Reports only key presence to the UI. Never returns the value, does not
 /// validate permissions, and never logs or persists the credential.
 #[tauri::command]
-fn pack_api_key_configured() -> bool {
-    configured_api_key().is_ok()
+async fn pack_api_key_configured() -> bool {
+    tauri::async_runtime::spawn_blocking(|| configured_api_key().is_ok())
+        .await.unwrap_or(false)
 }
 
 /// Resolve official CurseForge file metadata, but NEVER claim installation or READY.
@@ -796,12 +803,14 @@ fn main() {
             server_ops::server_list,
             server_ops::server_import_pack,
             server_ops::server_get_details,
+            server_ops::server_discover_java17,
             server_ops::server_get_status,
             server_ops::server_reset_crash,
             server_ops::server_start,
             server_ops::server_stop,
             server_ops::server_send_command,
             server_ops::server_get_logs,
+            server_ops::server_get_logs_since,
             server_ops::server_update_config,
             server_ops::server_get_players,
             server_ops::server_create_backup,
