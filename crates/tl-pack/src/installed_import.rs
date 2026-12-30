@@ -660,10 +660,7 @@ fn validate_local_mod_metadata(path: &Path) -> Result<u64, String> {
     Ok(metadata.len())
 }
 
-fn local_import_cancelled(
-    cancelled: &AtomicBool,
-    stop: Option<&AtomicBool>,
-) -> bool {
+fn local_import_cancelled(cancelled: &AtomicBool, stop: Option<&AtomicBool>) -> bool {
     cancelled.load(Ordering::Relaxed) || stop.is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
@@ -716,6 +713,7 @@ fn observed_hashes_cancelled(
 /// Copy a local mod while hashing the source stream once, then independently
 /// hash the destination. The preview digest binds the bytes copied to the
 /// earlier inventory pass; re-reading the source after the copy is redundant.
+#[cfg(test)]
 fn copy_verified_local_mod(
     source: &Path,
     target: &Path,
@@ -794,9 +792,7 @@ fn copy_verified_local_mod_with_stop(
     drop(output);
 
     let result = result.and_then(|()| {
-        if observed_hashes_cancelled(target, cancelled, Some(stop))?
-            != expected_to_owned(expected)
-        {
+        if observed_hashes_cancelled(target, cancelled, Some(stop))? != expected_to_owned(expected) {
             return Err("destination digest differs from copied source".into());
         }
         Ok(())
@@ -807,6 +803,7 @@ fn copy_verified_local_mod_with_stop(
     result
 }
 
+#[cfg(test)]
 fn observed_hashes(path: &Path) -> Result<(u64, String, String), String> {
     observed_hashes_cancelled(path, &AtomicBool::new(false), None)
 }
@@ -946,6 +943,7 @@ fn observed_sha1_regular_file_cancelled(
     Ok((total, format!("{:x}", digest.finalize())))
 }
 
+#[cfg(test)]
 fn observed_sha1_regular_file(path: &Path) -> Result<(u64, String), String> {
     observed_sha1_regular_file_cancelled(path, &AtomicBool::new(false), None)
 }
@@ -1364,13 +1362,12 @@ pub fn stage_installed_curseforge(
         .iter()
         .map(|(_, _, _, name)| installed_profile.join("mods").join(name))
         .collect::<Vec<_>>();
-    let observed =
-        bounded_local_import_map(
-            &mod_sources,
-            local_import_workers(),
-            cancelled,
-            |source, stop| observed_hashes_cancelled(source, cancelled, Some(stop)),
-        )?;
+    let observed = bounded_local_import_map(
+        &mod_sources,
+        local_import_workers(),
+        cancelled,
+        |source, stop| observed_hashes_cancelled(source, cancelled, Some(stop)),
+    )?;
     let mut preview = Vec::with_capacity(names.len());
     let mut total = 0u64;
     for ((project_id, file_id, required, name), (bytes, local_sha1, observed_sha256)) in
