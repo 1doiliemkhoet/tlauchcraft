@@ -233,6 +233,17 @@ fn build_argfile_args(root: &Path, win_args: &Path, universe_root: &Path) -> Res
     ])
 }
 
+/// Resolves the Forge pack directory at the ZIP root or one wrapper level.
+pub fn resolve_forge_pack_root(server_pack: &Path) -> Result<PathBuf> {
+    if path_is_link_or_reparse(server_pack)? || !server_pack.is_dir() {
+        return Err(DedicatedServerError::InvalidServerPack(
+            "server-pack root is a reparse point or missing".into(),
+        ));
+    }
+    let root = fs::canonicalize(server_pack)?;
+    verify_tree_has_no_links(&root)?;
+    discover_pack_root(&root)
+}
 /// Builds a direct Java argfile invocation. No run.bat, cmd.exe or shell is used.
 pub fn build_forge_1201_plan(
     server_pack: &Path,
