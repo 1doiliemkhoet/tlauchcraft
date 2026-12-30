@@ -97,10 +97,14 @@ impl std::error::Error for ProcessError {}
 /// Rejects console input that could terminate the server outside the lifecycle manager.
 pub fn validate_console_command(command: &str) -> Result<(), ProcessError> {
     if command.trim().is_empty() {
-        return Err(ProcessError::InvalidCommand("command must not be empty".into()));
+        return Err(ProcessError::InvalidCommand(
+            "command must not be empty".into(),
+        ));
     }
     if command.len() > 512 {
-        return Err(ProcessError::InvalidCommand("command exceeds 512 UTF-8 bytes".into()));
+        return Err(ProcessError::InvalidCommand(
+            "command exceeds 512 UTF-8 bytes".into(),
+        ));
     }
     if command.chars().any(char::is_control) {
         return Err(ProcessError::InvalidCommand(
@@ -115,8 +119,7 @@ pub fn validate_console_command(command: &str) -> Result<(), ProcessError> {
     };
     let direct_stop = tokens.first().is_some_and(|token| is_stop(token));
     let execute_stop = tokens.iter().enumerate().any(|(index, token)| {
-        token.eq_ignore_ascii_case("run")
-            && tokens.get(index + 1).is_some_and(|next| is_stop(next))
+        token.eq_ignore_ascii_case("run") && tokens.get(index + 1).is_some_and(|next| is_stop(next))
     });
     if direct_stop || execute_stop {
         return Err(ProcessError::StopCommandRequiresGracefulStop);
@@ -179,7 +182,9 @@ impl DedicatedServerManager {
 
     /// Drains at most max queued events without holding the process-state lock.
     pub fn drain_events(&self, max: usize) -> Vec<ServerEvent> {
-        let Ok(receiver) = self.events.lock() else { return Vec::new() };
+        let Ok(receiver) = self.events.lock() else {
+            return Vec::new();
+        };
         receiver.try_iter().take(max).collect()
     }
 
@@ -212,7 +217,11 @@ impl DedicatedServerManager {
             return Err(ProcessError::AutoRestartUnsupported);
         }
         {
-            let mut inner = self.shared.0.lock().map_err(|_| ProcessError::Io("process state lock poisoned".into()))?;
+            let mut inner = self
+                .shared
+                .0
+                .lock()
+                .map_err(|_| ProcessError::Io("process state lock poisoned".into()))?;
             if inner.state != ProcessState::Stopped {
                 return Err(ProcessError::AlreadyRunning);
             }
@@ -223,7 +232,8 @@ impl DedicatedServerManager {
         }
 
         let mut command = Command::new(executable);
-        command.envs(options.environment.iter().cloned())
+        command
+            .envs(options.environment.iter().cloned())
             .args(args)
             .current_dir(working_directory)
             .stdin(Stdio::piped())
@@ -237,7 +247,11 @@ impl DedicatedServerManager {
         let mut process = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
-                let mut inner = self.shared.0.lock().map_err(|_| ProcessError::Io("process state lock poisoned".into()))?;
+                let mut inner = self
+                    .shared
+                    .0
+                    .lock()
+                    .map_err(|_| ProcessError::Io("process state lock poisoned".into()))?;
                 let _ = transition(&mut inner, ProcessState::Stopped, &self.events_tx);
                 self.shared.1.notify_all();
                 return Err(ProcessError::Spawn(error.to_string()));
@@ -253,8 +267,12 @@ impl DedicatedServerManager {
             inner.stdin = stdin;
         }
         let (line_tx, line_rx) = mpsc::channel::<(OutputStream, String)>();
-        if let Some(stdout) = stdout { spawn_reader(stdout, OutputStream::Stdout, line_tx.clone()); }
-        if let Some(stderr) = stderr { spawn_reader(stderr, OutputStream::Stderr, line_tx.clone()); }
+        if let Some(stdout) = stdout {
+            spawn_reader(stdout, OutputStream::Stdout, line_tx.clone());
+        }
+        if let Some(stderr) = stderr {
+            spawn_reader(stderr, OutputStream::Stderr, line_tx.clone());
+        }
         drop(line_tx);
         let shared = self.shared.clone();
         let event_tx = self.events_tx.clone();
@@ -263,7 +281,9 @@ impl DedicatedServerManager {
             .name("tl-dedicated-server-supervisor".into())
             .spawn(move || supervise(shared, supervisor_child, line_rx, event_tx))
         {
-            if let Ok(mut child) = child.lock() { let _ = child.kill(); }
+            if let Ok(mut child) = child.lock() {
+                let _ = child.kill();
+            }
             if let Ok(mut inner) = self.shared.0.lock() {
                 inner.stdin = None;
                 inner.child = None;
@@ -646,10 +666,13 @@ mod tests {
             "execute as @a run stop",
             "execute as @a run minecraft:stop",
         ] {
-            assert!(matches!(
-                validate_console_command(command),
-                Err(ProcessError::StopCommandRequiresGracefulStop)
-            ), "{command}");
+            assert!(
+                matches!(
+                    validate_console_command(command),
+                    Err(ProcessError::StopCommandRequiresGracefulStop)
+                ),
+                "{command}"
+            );
         }
         assert!(validate_console_command("say stop").is_ok());
         assert!(validate_console_command("list").is_ok());
