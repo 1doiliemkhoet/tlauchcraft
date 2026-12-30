@@ -330,8 +330,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let installer = tmp.path().join("forge-1.20.1-47.3.0-installer.jar");
         fs::write(&installer, [0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0]).unwrap();
-        assert_eq!(find_forge_installer(tmp.path()).unwrap(), Some(installer));
-        assert_eq!(discover_pack_root(tmp.path()).unwrap(), tmp.path());
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let expected_installer = fs::canonicalize(&installer).unwrap();
+        assert_eq!(
+            find_forge_installer(tmp.path()).unwrap(),
+            Some(expected_installer)
+        );
+        assert_eq!(discover_pack_root(&root).unwrap(), root);
     }
 
     #[test]
