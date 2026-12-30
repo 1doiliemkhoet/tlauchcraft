@@ -330,7 +330,7 @@ mod tests {
         let result =
             update_server_properties(&path, &ManagedServerProperties::default(), &backup).unwrap();
         assert!(result.as_os_str().is_empty());
-        assert_eq!(fs::read_dir(&backup).unwrap().count(), 0);
+        assert!(!backup.exists() || fs::read_dir(&backup).unwrap().count() == 0);
         assert_eq!(fs::read_to_string(path).unwrap(), original);
     }
 

@@ -343,6 +343,7 @@ mod tests {
         assert_eq!(
             build_argfile_args(&root, &win_args, Path::new("C:/servers/test")).unwrap(),
             vec![
+                "-Djava.net.preferIPv4Stack=true".to_string(),
                 "@user_jvm_args.txt".to_string(),
                 "@libraries/net/minecraftforge/forge/1.20.1-47.3.0/win_args.txt".to_string(),
                 "--universe".to_string(),
