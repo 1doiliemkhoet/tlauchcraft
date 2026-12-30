@@ -360,11 +360,7 @@ mod tests {
         let profile = NetworkProfile::trusted_lan("0.0.0.0".parse().unwrap(), 25571).unwrap();
         let managed = ManagedServerProperties::from_network(&profile).unwrap();
         let path = tmp.path().join("server.properties");
-        fs::write(
-            &path,
-            "online-mode=true\nlevel-name=old_world\nmotd=Pack\n",
-        )
-        .unwrap();
+        fs::write(&path, "online-mode=true\nlevel-name=old_world\nmotd=Pack\n").unwrap();
         update_server_properties(&path, &managed, &tmp.path().join("backups")).unwrap();
         let text = fs::read_to_string(path).unwrap();
         assert!(text.lines().any(|line| line == "server-ip=0.0.0.0"));
