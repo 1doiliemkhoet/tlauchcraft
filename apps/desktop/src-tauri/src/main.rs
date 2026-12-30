@@ -803,6 +803,8 @@ fn main() {
             server_ops::server_list,
             server_ops::server_import_pack,
             server_ops::server_get_details,
+            server_ops::server_get_config,
+            server_ops::server_list_host_ipv4,
             server_ops::server_discover_java17,
             server_ops::server_get_status,
             server_ops::server_reset_crash,

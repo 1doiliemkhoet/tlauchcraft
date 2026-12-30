@@ -92,13 +92,17 @@ export default function App() {
   const [javaSettings, setJavaSettings] = useState<JavaSettings | null>(null);
   const [memoryInfo, setMemoryInfo] = useState<MemoryInfo | null>(null);
   const [gameStatusById, setGameStatusById] = useState<Record<string, GameStatus>>({});
+  const gameStatusByIdRef = useRef(gameStatusById);
+  gameStatusByIdRef.current = gameStatusById;
+  const instancesRef = useRef(instances);
+  instancesRef.current = instances;
   const statusSignatures = useRef<Record<string,string>>({});
   const log = useCallback((line: string) => setLogs(old => [`${new Date().toLocaleTimeString()} · ${line}`, ...old].slice(0, 250)), []);
   const run = useCallback(async (label: string, fn: () => Promise<unknown>) => {
     setBusy(true); setActiveTask(label); setError(undefined);
     log(`${label}: started`);
     try { await fn(); log(`${label}: backend responded; verify status below (not a completed install)`); }
-    catch (e) { const raw = backendError(e); const status = raw.match(/HTTP\\s+(\\d{3})/i); const detailed = status && /LAN Skin|skin service|skin upload/i.test(raw) ? `${lanSkinHttpError(Number(status[1]))}: ${raw}` : raw; const message = redactLanSkinSecrets(detailed, [lanGuestToken, lanHostSession?.session_token]); setError(message); log(`${label} failed: ${message}`); }
+    catch (e) { const raw = backendError(e); const status = raw.match(/HTTP\s+(\d{3})/i); const detailed = status && /LAN Skin|skin service|skin upload/i.test(raw) ? `${lanSkinHttpError(Number(status[1]))}: ${raw}` : raw; const message = redactLanSkinSecrets(detailed, [lanGuestToken, lanHostSession?.session_token]); setError(message); log(`${label} failed: ${message}`); }
     finally { setBusy(false); setActiveTask(null); }
   }, [log, lanGuestToken, lanHostSession?.session_token]);
   const refresh = useCallback(async (c: Capabilities) => {
@@ -291,45 +295,67 @@ export default function App() {
     if (!caps.features.game || !instanceIds) return;
     let active = true;
     let fetching = false;
+    let timer: number | undefined;
     const ids = instanceIds.split('|');
+    const schedule = (delay: number) => {
+      if (active && !document.hidden && timer === undefined) {
+        timer = window.setTimeout(() => { timer = undefined; void poll(); }, delay);
+      }
+    };
     const poll = async () => {
-      if (!active || fetching) return;
+      if (!active || document.hidden || fetching) return;
       fetching = true;
+      let nextDelay = statusPollInterval(Object.values(gameStatusByIdRef.current));
       try {
         const results = await Promise.allSettled(ids.map(async id => ({
-          id, status: await operations.gameStatus(caps,id)
+          id, status: await operations.gameStatus(caps, id)
         })));
         if (!active) return;
-        const updated: Record<string,GameStatus> = {};
+        const updated: Record<string, GameStatus> = {};
         let changedInstallState = false;
         for (const result of results) {
           if (result.status !== 'fulfilled') continue;
-          const {id,status} = result.value;
+          const { id, status } = result.value;
           updated[id] = status;
           const signature = backendStatusSignature(status);
           if (statusSignatures.current[id] !== signature) {
             statusSignatures.current[id] = signature;
             log(backendStatusLine(status));
             if (status.last_error) setError(status.last_error);
-            if (status.install_state !== instances.find(x => x.id === id)?.state) changedInstallState = true;
+            if (status.install_state !== instancesRef.current.find(x => x.id === id)?.state) changedInstallState = true;
           }
         }
+        nextDelay = statusPollInterval(Object.values({ ...gameStatusByIdRef.current, ...updated }));
         setGameStatusById(old => {
-          const changed = Object.entries(updated).some(([id,status]) =>
+          const changed = Object.entries(updated).some(([id, status]) =>
             !old[id] || backendStatusSignature(old[id]) !== backendStatusSignature(status));
-          return changed ? {...old,...updated} : old;
+          return changed ? { ...old, ...updated } : old;
         });
         // State is read from Rust/SQLite, not guessed from a timer.
         if (changedInstallState) void refresh(caps);
       } catch (e) {
         if (active) log('Backend status query failed: ' + backendError(e));
-      } finally { fetching = false; }
+      } finally {
+        fetching = false;
+        if (active && !document.hidden) schedule(nextDelay);
+      }
     };
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = undefined;
+      } else if (active && timer === undefined) {
+        schedule(0);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     void poll();
-    // Active installs update frequently; idle status uses a low-cost read-only fallback.
-    const timer = window.setInterval(() => { void poll(); }, statusPollInterval(Object.values(gameStatusById)));
-    return () => { active = false; window.clearInterval(timer); };
-  }, [caps, instanceIds, refresh, log, gameStatusById]);
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [caps, instanceIds, refresh, log]);
   useEffect(() => {
     let active=true;
     setPlayReady(null); setPlayReadinessError(null);
@@ -458,7 +484,7 @@ export default function App() {
         {page === 'modpacks' && <div className="panel"><div className="panel">
         <h3>Import Installed CurseForge — Chỉ cần thư mục</h3>
         <p className="muted">Chọn folder modpack CurseForge đã cài đầy đủ, có minecraftinstance.json và mods/. Không cần ZIP gốc, CurseForge API key hay tải lại mod.</p>
-        <p className="muted">Launcher dùng metadata local để xác định Minecraft/Forge và danh sách mod, sao chép các JAR cùng cấu hình thường dùng vào instance riêng, hash lại file và không chạm tới saves/worlds gốc. Hỗ trợ release đã kiểm định: Forge 1.16.5 (Java 8) và 1.20.1/47.4.0 (Java 17); gameplay phiên bản mới cần test thực tế.</p>
+        <p className="muted">Launcher dùng metadata local để xác định Minecraft/Forge và danh sách mod, sao chép các JAR cùng cấu hình thường dùng vào instance riêng, hash lại file và không chạm tới saves/worlds gốc. Hỗ trợ release đã kiểm định: Forge 1.16.5 (Java 8) và 1.20.1/47.4.0 &amp; 47.4.10 (Java 17); gameplay phiên bản mới cần test thực tế.</p>
         <div className="form-row">
           <button disabled={busy} onClick={() => void (async () => {
             const path = await open({ directory: true, multiple: false });
@@ -485,7 +511,7 @@ export default function App() {
           Tôi đồng ý chạy Java Forge và các mod từ thư mục đã cài trên tài khoản Windows này. Hash local không chứng thực nguồn phát hành; Windows Job Object không phải sandbox bảo vệ file/mạng.
         </label>
         <label><input type="checkbox" checked={lanProperties} disabled={busy} onChange={e => setLanProperties(e.target.checked)}/>
-          LAN Properties (thử nghiệm, chỉ Forge 1.20.1/47.4.0): tải bản cố định từ Modrinth, xác minh hash và thêm vào instance mới. Không thay đổi xác thực tài khoản. Không bật mặc định.
+          LAN Properties (thử nghiệm, Forge 1.20.1/47.4.0 &amp; 47.4.10): tải bản cố định từ Modrinth, xác minh hash và thêm vào instance mới. Không thay đổi xác thực tài khoản. Không bật mặc định.
         </label>
         <label><input type="checkbox" checked={customSkin} disabled={busy} onChange={e => setCustomSkin(e.target.checked)}/>
           Custom Skin (Forge 1.16.5 / 1.20.1): tải CustomSkinLoader chính thức, kiểm tra hash, thêm vào instance mới. Skin chỉ dùng local; chưa nghiệm thu LAN.
@@ -516,7 +542,7 @@ export default function App() {
               {packReceipt.failures.map((e, i) => <Notice key={'error'+i}>{e}</Notice>)}
               <Notice>Staged mods only: no Forge processor execution, no published instance, no gameplay evidence yet.</Notice>
               {(packPreview.game_version === '1.16.5' && ['36.2.29', '36.2.34', '36.2.42'].includes(packPreview.loader.version ?? '')) ||
-                (packPreview.game_version === '1.20.1' && packPreview.loader.version === '47.4.0')
+                (packPreview.game_version === '1.20.1' && ['47.4.0', '47.4.10'].includes(packPreview.loader.version ?? ''))
                 ? <div className="panel">
                     <h3>Install reviewed official Forge {packPreview.game_version} / {packPreview.loader.version}</h3>
                     <p className="muted">The backend independently downloads and verifies official Forge/Mojang/Maven inputs, runs exactly the reviewed processors in a bounded Windows Job Object, then independently audits and publishes the modpack. The program runs under your Windows account; a Job Object DOES NOT block access to your files or network. Windows Sandbox offers stronger isolation.</p>
