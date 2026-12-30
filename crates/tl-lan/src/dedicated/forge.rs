@@ -227,6 +227,7 @@ fn build_argfile_args(root: &Path, win_args: &Path) -> Result<Vec<String>> {
 /// Builds a direct Java argfile invocation. No run.bat, cmd.exe or shell is used.
 pub fn build_forge_1201_plan(
     server_pack: &Path,
+    universe_root: &Path,
     java_override: Option<&Path>,
 ) -> Result<ForgeLaunchPlan> {
     if path_is_link_or_reparse(server_pack)? || !server_pack.is_dir() {
@@ -264,10 +265,11 @@ pub fn build_forge_1201_plan(
             "win_args.txt is missing or unsafe".into(),
         ));
     }
-    let mut args = build_argfile_args(&pack_root, &win_args)?;\n    args.push("--universe".into());\n    args.push(universe_root.to_string_lossy().into_owned());
+    let mut args = build_argfile_args(&pack_root, &win_args)?;
+    args.push("--universe".into());
+    args.push(universe_root.to_string_lossy().into_owned());\n    args.push("--universe".into());\n    args.push(universe_root.to_string_lossy().into_owned());
     let mods = count_files(&pack_root.join("mods"))?;
     let configs = count_files(&pack_root.join("config"))?;
-    let java = discover_java17(java_override)?;
     Ok(ForgeLaunchPlan {
         java,
         working_directory: pack_root,
