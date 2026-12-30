@@ -11,7 +11,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -29,7 +29,7 @@ use tl_loader::{
 };
 use zip::ZipArchive;
 
-const MAX_LIB: u64 = 256 * 1024 * 1024;
+const MAX_LIB: u64 = 256 * 1024 * 1024;\nstatic FORGE_PART_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 struct ProcessorCacheLock {
     path: PathBuf,
@@ -308,8 +308,8 @@ fn observed_sha1(path: &Path) -> Result<String, String> {
 fn network_client() -> Result<Client, String> {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(45))
-        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(6))
         .build()
         .map_err(|e| e.to_string())
 }
@@ -318,8 +318,8 @@ fn network_client_ipv4() -> Result<Client, String> {
     Client::builder()
         .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(45))
-        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(6))
         .pool_max_idle_per_host(16)
         .build()
         .map_err(|error| format!("IPv4 Forge Maven client initialization: {error}"))
@@ -338,43 +338,30 @@ fn should_retry_maven_via_ipv4(
 /// restricted to the Forge Maven origin; other allowlisted repositories keep normal DNS.
 fn send_forge_maven_request(
     client: &Client,
+    ipv4_client: &Client,
+    prefer_ipv4: &AtomicBool,
     url: &str,
 ) -> Result<reqwest::blocking::Response, String> {
     let parsed = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
     let host = parsed.host_str();
+    if host == Some("maven.minecraftforge.net") && prefer_ipv4.load(Ordering::Relaxed) {
+        return ipv4_client.get(url).send().map_err(|e| e.to_string());
+    }
     match client.get(url).send() {
         Ok(response) if should_retry_maven_via_ipv4(host, Some(response.status()), false) => {
             let status = response.status();
             drop(response);
-            eprintln!(
-                "[forge-maven] host={} status={} action=retry_ipv4 reason=not_found",
-                host.unwrap_or("unknown"),
-                status.as_u16()
-            );
-            network_client_ipv4()?.get(url).send().map_err(|error| {
-                format!(
-                    "Forge Maven IPv4 fallback failed after status={} host={} url={}: {error}",
-                    status.as_u16(),
-                    host.unwrap_or("unknown"),
-                    url
-                )
-            })
+            eprintln!("[forge-maven] host={} status={} action=retry_ipv4 reason=not_found", host.unwrap_or("unknown"), status.as_u16());
+            let fallback = ipv4_client.get(url).send().map_err(|error| format!("Forge Maven IPv4 fallback failed after status={} host={} url={}: {error}", status.as_u16(), host.unwrap_or("unknown"), url))?;
+            if fallback.status().is_success() { prefer_ipv4.store(true, Ordering::Relaxed); }
+            Ok(fallback)
         }
         Ok(response) => Ok(response),
         Err(error) if should_retry_maven_via_ipv4(host, None, error.is_timeout()) => {
-            eprintln!(
-                "[forge-maven] host={} action=retry_ipv4 reason=timeout error={}",
-                host.unwrap_or("unknown"),
-                error
-            );
-            network_client_ipv4()?
-                .get(url)
-                .send()
-                .map_err(|ipv4_error| format!(
-                    "Forge Maven IPv4 fallback failed after timeout host={} url={} original_error={error}; ipv4_error={ipv4_error}",
-                    host.unwrap_or("unknown"),
-                    url
-                ))
+            eprintln!("[forge-maven] host={} action=retry_ipv4 reason=timeout error={}", host.unwrap_or("unknown"), error);
+            let fallback = ipv4_client.get(url).send().map_err(|ipv4_error| format!("Forge Maven IPv4 fallback failed after timeout host={} url={} original_error={error}; ipv4_error={ipv4_error}", host.unwrap_or("unknown"), url))?;
+            if fallback.status().is_success() { prefer_ipv4.store(true, Ordering::Relaxed); }
+            Ok(fallback)
         }
         Err(error) => Err(error.to_string()),
     }
@@ -409,6 +396,8 @@ fn forge_maven_response_diagnostic(
 #[allow(clippy::too_many_arguments)]
 fn fetch_verified(
     client: &Client,
+    ipv4_client: &Client,
+    prefer_ipv4: &AtomicBool,
     target: &Path,
     url: &str,
     sha1: &str,
@@ -447,7 +436,7 @@ fn fetch_verified(
         if cancelled.load(Ordering::SeqCst) {
             return Err("official Forge install cancelled".into());
         }
-        match send_forge_maven_request(client, url) {
+        match send_forge_maven_request(client, ipv4_client, prefer_ipv4, url) {
             Ok(response) => {
                 let status = response.status();
                 let content_length = response.content_length();
@@ -523,12 +512,20 @@ fn fetch_verified(
     let parent = target.parent().ok_or("invalid verified cache parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     no_symlink(parent)?;
-    let temp = target.with_extension("tl-verified-download");
-    let mut output = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temp)
-        .map_err(|e| e.to_string())?;
+    let stem = target.file_name().ok_or("verified download target has no filename")?.to_string_lossy();
+    let (temp, mut output) = {
+        let mut created = None;
+        for _ in 0..256 {
+            let seq = FORGE_PART_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(".{stem}.{}-{seq}.part", std::process::id()));
+            match OpenOptions::new().create_new(true).write(true).open(&candidate) {
+                Ok(file) => { created = Some((candidate, file)); break; }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        created.ok_or("could not allocate unique Forge .part file")?
+    };
     let result = (|| -> Result<(), String> {
         let mut written = 0u64;
         let mut buf = [0u8; 64 * 1024];
@@ -698,11 +695,15 @@ pub fn prepare_official_windows_1165_with_metrics(
         .ok_or("missing official Mojang client URL")?;
     verify(&minecraft_client, client_sha, None, MAX_LIB)?;
     let client = network_client()?;
+    let ipv4_client = network_client_ipv4()?;
+    let prefer_ipv4 = AtomicBool::new(false);
     let forge_cache = data_dir.join("cache").join("forge-official");
     fs::create_dir_all(&forge_cache).map_err(|e| e.to_string())?;
     let installer = forge_cache.join(release.installer_filename());
     fetch_verified(
         &client,
+        &ipv4_client,
+        &prefer_ipv4,
         &installer,
         &release.installer_url(),
         release.installer_sha1,
@@ -734,6 +735,8 @@ pub fn prepare_official_windows_1165_with_metrics(
             let destination = forge_cache.join("libraries").join(rel);
             fetch_verified(
                 &client,
+                &ipv4_client,
+                &prefer_ipv4,
                 &destination,
                 url,
                 &req.sha1,
