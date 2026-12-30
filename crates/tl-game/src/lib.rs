@@ -613,7 +613,7 @@ pub(crate) fn install_file_with_client(
                 | "launcher.mojang.com"
         )
     );
-    if !trusted || parsed.port().is_some() {
+    if !trusted || (parsed.port().is_some() && !loopback_http_test) {
         return Err(GameError::InvalidInput("unapproved download origin".into()));
     }
     ensure_no_symlink_ancestors(&spec.target)?;
