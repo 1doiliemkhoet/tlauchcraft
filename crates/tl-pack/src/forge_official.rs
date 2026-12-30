@@ -693,41 +693,60 @@ pub fn prepare_official_windows_1165_with_metrics(
         .map_err(|e| format!("official Forge metadata audit failed: {e}"))?;
     let audit =
         audit_official_forge_metadata(&profile_json, &derived).map_err(|e| e.to_string())?;
-    let mut artifact_map = BTreeMap::<String, VerifiedProcessorJar>::new();
     let mut artifact_targets = BTreeSet::new();
-    for req in audit
-        .profile_libraries
-        .iter()
-        .chain(audit.derived_libraries.iter())
-    {
+    let mut artifact_tasks = Vec::new();
+    for req in audit.profile_libraries.iter().chain(audit.derived_libraries.iter()) {
         if let SourceRequirement::CanonicalMaven { url } = &req.source {
-            if !artifact_targets.insert((req.coordinate.clone(), req.sha1.clone())) {
-                continue;
-            }
+            if !artifact_targets.insert((req.coordinate.clone(), req.sha1.clone())) { continue; }
             let rel = crate::safe_path(&req.relative_path).map_err(|e| e.to_string())?;
             let destination = forge_cache.join("libraries").join(rel);
-            fetch_verified(
-                &client,
-                &ipv4_client,
-                &prefer_ipv4,
-                &destination,
-                url,
-                &req.sha1,
-                Some(req.size_bytes),
-                MAX_LIB,
-                cancelled,
-                metrics,
-            )?;
-            artifact_map.insert(
-                req.coordinate.clone(),
-                VerifiedProcessorJar {
-                    coordinate: req.coordinate.clone(),
-                    path: destination,
-                    sha1: req.sha1.clone(),
-                    source: url.to_owned(),
-                },
-            );
+            artifact_tasks.push((req.coordinate.clone(), destination, url.to_owned(), req.sha1.clone(), req.size_bytes));
         }
+    }
+    let next_artifact = std::sync::atomic::AtomicUsize::new(0);
+    let stop_artifacts = AtomicBool::new(false);
+    let artifact_error = Mutex::new(None::<String>);
+    let artifact_results = Mutex::new(Vec::<VerifiedProcessorJar>::new());
+    let metrics_lock = Mutex::new(metrics);
+    let workers = 8usize.min(artifact_tasks.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let next_artifact = &next_artifact;
+            let stop_artifacts = &stop_artifacts;
+            let artifact_error = &artifact_error;
+            let artifact_results = &artifact_results;
+            let metrics_lock = &metrics_lock;
+            scope.spawn(move || loop {
+                if cancelled.load(Ordering::SeqCst) || stop_artifacts.load(Ordering::Relaxed) { break; }
+                let index = next_artifact.fetch_add(1, Ordering::Relaxed);
+                let Some((coordinate, destination, url, sha1, size)) = artifact_tasks.get(index) else { break };
+                let download_result = {
+                    let mut metrics = metrics_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    fetch_verified(&client, &ipv4_client, &prefer_ipv4, destination, url, sha1, Some(*size), MAX_LIB, cancelled, &mut metrics)
+                };
+                if let Err(error) = download_result {
+                    stop_artifacts.store(true, Ordering::SeqCst);
+                    let mut slot = artifact_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if slot.is_none() { *slot = Some(error); }
+                    break;
+                }
+                let mut results = artifact_results.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                results.push(VerifiedProcessorJar {
+                    coordinate: coordinate.clone(),
+                    path: destination.clone(),
+                    sha1: sha1.clone(),
+                    source: url.clone(),
+                });
+            });
+        }
+    });
+    if let Some(error) = artifact_error.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        return Err(error);
+    }
+    if cancelled.load(Ordering::SeqCst) { return Err("official Forge install cancelled".into()); }
+    let mut artifact_map = BTreeMap::<String, VerifiedProcessorJar>::new();
+    for artifact in artifact_results.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        artifact_map.insert(artifact.coordinate.clone(), artifact);
     }
     let java_sha = observed_sha1(java_path)?;
     let exec_parent = data_dir.join("cache").join("forge-execution");
