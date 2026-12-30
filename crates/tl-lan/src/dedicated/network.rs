@@ -25,9 +25,10 @@ impl Default for NetworkProfile {
 }
 
 pub fn validate_trusted_lan_bind(bind: Ipv4Addr) -> Result<()> {
-    // RFC1918 only: 10/8, 172.16/12 and 192.168/16. Reject wildcard, loopback,
+    // Trusted LAN may bind a specific RFC1918 interface or 0.0.0.0
+    // to listen on all interfaces (including Radmin VPN). Reject loopback,
     // link-local, multicast, broadcast and public addresses.
-    if bind.is_unspecified() || bind.is_loopback() || !bind.is_private() {
+    if (!bind.is_unspecified() && !bind.is_private()) || bind.is_loopback() {
         return Err(DedicatedServerError::UnsafeNetworkBind(format!(
             "{bind} is not a concrete RFC1918 LAN address"
         )));
@@ -108,11 +109,10 @@ mod tests {
     }
     #[test]
     fn trusted_lan_accepts_only_specific_private_ipv4() {
-        for ip in ["10.1.2.3", "172.16.0.5", "172.31.255.254", "192.168.1.10"] {
+        for ip in ["0.0.0.0", "10.1.2.3", "172.16.0.5", "172.31.255.254", "192.168.1.10"] {
             assert!(NetworkProfile::trusted_lan(ip.parse().unwrap(), 25565).is_ok());
         }
         for ip in [
-            "0.0.0.0",
             "8.8.8.8",
             "1.1.1.1",
             "127.0.0.1",
