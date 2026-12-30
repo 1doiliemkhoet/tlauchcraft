@@ -131,7 +131,6 @@ pub fn create_instance(
     Ok(paths)
 }
 
-
 /// Detects a legacy world stored directly in the imported pack root.
 /// It is returned only when level.dat exists and the managed world is not already present.
 pub fn detect_legacy_pack_world(paths: &DedicatedServerPaths) -> Result<Option<PathBuf>> {
@@ -299,7 +298,10 @@ mod tests {
         let legacy = paths.server_pack.join("world");
         fs::create_dir_all(&legacy).unwrap();
         fs::write(legacy.join("level.dat"), b"legacy").unwrap();
-        assert_eq!(detect_legacy_pack_world(&paths).unwrap(), Some(legacy.clone()));
+        assert_eq!(
+            detect_legacy_pack_world(&paths).unwrap(),
+            Some(legacy.clone())
+        );
         fs::write(paths.world.join("level.dat"), b"managed").unwrap();
         assert_eq!(detect_legacy_pack_world(&paths).unwrap(), None);
     }
