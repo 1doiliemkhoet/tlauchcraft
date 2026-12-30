@@ -792,7 +792,8 @@ fn copy_verified_local_mod_with_stop(
     drop(output);
 
     let result = result.and_then(|()| {
-        if observed_hashes_cancelled(target, cancelled, Some(stop))? != expected_to_owned(expected) {
+        if observed_hashes_cancelled(target, cancelled, Some(stop))? != expected_to_owned(expected)
+        {
             return Err("destination digest differs from copied source".into());
         }
         Ok(())
@@ -1111,7 +1112,9 @@ fn import_one_curseforge_mojang_object(
                     target.display()
                 ));
             }
-            if observed_sha1_regular_file_cancelled(target, cancelled, Some(stop))?.1 == expected_sha1 {
+            if observed_sha1_regular_file_cancelled(target, cancelled, Some(stop))?.1
+                == expected_sha1
+            {
                 return Ok(false);
             }
         }
