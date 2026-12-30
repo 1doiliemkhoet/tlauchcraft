@@ -1,0 +1,25 @@
+name: PR78 exact SHA Cargo gates
+on:
+  push:
+    branches: [verify/pr78-cargo-gates]
+permissions:
+  contents: read
+jobs:
+  cargo-gates:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact PR HEAD under test
+        uses: actions/checkout@v4
+        with:
+          ref: 355362e236c8f36421bf968490dc71fa4e05f405
+      - name: Install stable Rust with rustfmt and clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: cargo fmt --all -- --check
+        shell: pwsh
+        run: cargo fmt --all -- --check
+      - name: cargo clippy --locked --workspace --all-targets -- -D warnings
+        shell: pwsh
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
