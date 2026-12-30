@@ -18,7 +18,7 @@ const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_METADATA: u64 = 1024 * 1024;
 
 pub fn supports(minecraft: &str, loader: &str, version: &str) -> bool {
-    minecraft == "1.20.1" && loader == "forge" && version == "47.4.0"
+    minecraft == "1.20.1" && loader == "forge" && matches!(version, "47.4.0" | "47.4.10")
 }
 
 pub fn possible_conflict(filename: &str) -> bool {
@@ -169,6 +169,7 @@ mod tests {
     #[test]
     fn scope_and_duplicate_detection() {
         assert!(supports("1.20.1", "forge", "47.4.0"));
+        assert!(supports("1.20.1", "forge", "47.4.10"));
         assert!(!supports("1.16.5", "forge", "36.2.29"));
         assert!(!supports("1.20.1", "fabric", "47.4.0"));
         assert!(possible_conflict(FILENAME));

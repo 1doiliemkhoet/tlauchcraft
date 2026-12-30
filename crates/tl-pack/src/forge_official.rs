@@ -11,7 +11,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -30,6 +33,7 @@ use tl_loader::{
 use zip::ZipArchive;
 
 const MAX_LIB: u64 = 256 * 1024 * 1024;
+static FORGE_PART_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 struct ProcessorCacheLock {
     path: PathBuf,
@@ -308,8 +312,9 @@ fn observed_sha1(path: &Path) -> Result<String, String> {
 fn network_client() -> Result<Client, String> {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(45))
-        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(6))
+        .pool_max_idle_per_host(16)
         .build()
         .map_err(|e| e.to_string())
 }
@@ -318,8 +323,8 @@ fn network_client_ipv4() -> Result<Client, String> {
     Client::builder()
         .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(45))
-        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(6))
         .pool_max_idle_per_host(16)
         .build()
         .map_err(|error| format!("IPv4 Forge Maven client initialization: {error}"))
@@ -334,14 +339,29 @@ fn should_retry_maven_via_ipv4(
         && (timed_out || status == Some(reqwest::StatusCode::NOT_FOUND))
 }
 
+fn remember_ipv4_success(
+    host: Option<&str>,
+    status: reqwest::StatusCode,
+    prefer_ipv4: &AtomicBool,
+) {
+    if host == Some("maven.minecraftforge.net") && status.is_success() {
+        prefer_ipv4.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Retry a Forge Maven 404/timeout using an IPv4-bound client. This is deliberately
 /// restricted to the Forge Maven origin; other allowlisted repositories keep normal DNS.
 fn send_forge_maven_request(
     client: &Client,
+    ipv4_client: &Client,
+    prefer_ipv4: &AtomicBool,
     url: &str,
 ) -> Result<reqwest::blocking::Response, String> {
     let parsed = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
     let host = parsed.host_str();
+    if host == Some("maven.minecraftforge.net") && prefer_ipv4.load(Ordering::Relaxed) {
+        return ipv4_client.get(url).send().map_err(|e| e.to_string());
+    }
     match client.get(url).send() {
         Ok(response) if should_retry_maven_via_ipv4(host, Some(response.status()), false) => {
             let status = response.status();
@@ -351,14 +371,16 @@ fn send_forge_maven_request(
                 host.unwrap_or("unknown"),
                 status.as_u16()
             );
-            network_client_ipv4()?.get(url).send().map_err(|error| {
+            let fallback = ipv4_client.get(url).send().map_err(|error| {
                 format!(
                     "Forge Maven IPv4 fallback failed after status={} host={} url={}: {error}",
                     status.as_u16(),
                     host.unwrap_or("unknown"),
                     url
                 )
-            })
+            })?;
+            remember_ipv4_success(host, fallback.status(), prefer_ipv4);
+            Ok(fallback)
         }
         Ok(response) => Ok(response),
         Err(error) if should_retry_maven_via_ipv4(host, None, error.is_timeout()) => {
@@ -367,17 +389,65 @@ fn send_forge_maven_request(
                 host.unwrap_or("unknown"),
                 error
             );
-            network_client_ipv4()?
-                .get(url)
-                .send()
-                .map_err(|ipv4_error| format!(
+            let fallback = ipv4_client.get(url).send().map_err(|ipv4_error| {
+                format!(
                     "Forge Maven IPv4 fallback failed after timeout host={} url={} original_error={error}; ipv4_error={ipv4_error}",
                     host.unwrap_or("unknown"),
                     url
-                ))
+                )
+            })?;
+            remember_ipv4_success(host, fallback.status(), prefer_ipv4);
+            Ok(fallback)
         }
         Err(error) => Err(error.to_string()),
     }
+}
+
+fn create_unique_forge_part(parent: &Path, target: &Path) -> Result<(PathBuf, File), String> {
+    let stem = target
+        .file_name()
+        .ok_or("verified download target has no filename")?
+        .to_string_lossy();
+    for _ in 0..256 {
+        let seq = FORGE_PART_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{stem}.{}-{seq}.part", std::process::id()));
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("could not allocate unique Forge .part file".into())
+}
+
+// Clearing the read-only attribute is intentional for replacing verified cache files.
+#[allow(clippy::permissions_set_readonly_false)]
+fn replace_forge_cache_file(part: &Path, target: &Path) -> Result<(), String> {
+    if let Ok(metadata) = fs::symlink_metadata(target) {
+        if metadata.permissions().readonly() {
+            let mut permissions = metadata.permissions();
+            permissions.set_readonly(false);
+            fs::set_permissions(target, permissions).map_err(|e| e.to_string())?;
+        }
+    }
+    for attempt in 0..5 {
+        match fs::rename(part, target) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let transient = error.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(error.raw_os_error(), Some(5 | 32));
+                if !transient || attempt == 4 {
+                    return Err(error.to_string());
+                }
+                thread::sleep(Duration::from_millis(25 * (1 << attempt)));
+            }
+        }
+    }
+    unreachable!()
 }
 
 /// Describe an official Maven response without dumping bodies or credentials.
@@ -407,22 +477,27 @@ fn forge_maven_response_diagnostic(
 /// Downloads only an exact canonical URL whose digest came from pinned Forge/Mojang metadata.
 /// Redirects remain disabled and existing invalid cache artifacts are never overwritten.
 #[allow(clippy::too_many_arguments)]
-fn fetch_verified(
+fn fetch_verified<F>(
     client: &Client,
+    ipv4_client: &Client,
+    prefer_ipv4: &AtomicBool,
     target: &Path,
     url: &str,
     sha1: &str,
     size: Option<u64>,
     limit: u64,
     cancelled: &AtomicBool,
-    metrics: &mut crate::metrics::ImportMetrics,
-) -> Result<(), String> {
+    record_cache: F,
+) -> Result<(), String>
+where
+    F: FnOnce(bool),
+{
     if cancelled.load(Ordering::SeqCst) {
         return Err("official Forge install cancelled".into());
     }
     no_symlink(target)?;
     if fs::symlink_metadata(target).is_ok() {
-        metrics.record_cache(crate::metrics::ImportPhase::Download, true);
+        record_cache(true);
         return verify(target, sha1, size, limit);
     }
     let parsed =
@@ -438,125 +513,105 @@ fn fetch_verified(
     {
         return Err("noncanonical Forge Maven URL rejected".into());
     }
-    metrics.record_cache(crate::metrics::ImportPhase::Download, false);
+    record_cache(false);
 
-    // The request helper tries IPv4 for Forge Maven 404/timeout. This outer retry
-    // is only for transient 5xx/429 or transport failures; 404 is deterministic.
-    let mut reply = None;
+    // Each attempt covers connect, response body, checksum, and publish. A truncated body
+    // is a retryable transport failure; once IPv4 succeeds, the session preference is sticky.
+    let parent = target.parent().ok_or("invalid verified cache parent")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    no_symlink(parent)?;
     for attempt in 0..3 {
         if cancelled.load(Ordering::SeqCst) {
             return Err("official Forge install cancelled".into());
         }
-        match send_forge_maven_request(client, url) {
-            Ok(response) => {
-                let status = response.status();
-                let content_length = response.content_length();
-                if status == reqwest::StatusCode::OK {
-                    if content_length.is_some_and(|length| length == 0 || length > limit) {
-                        return Err(format!(
-                            "{}; invalid_content_length=true",
-                            forge_maven_response_diagnostic(url, status, content_length, limit)
-                        ));
-                    }
-                    reply = Some(response);
-                    break;
-                }
+        let attempt_result = (|| -> Result<(), String> {
+            let mut reply = send_forge_maven_request(client, ipv4_client, prefer_ipv4, url)?;
+            let status = reply.status();
+            let content_length = reply.content_length();
+            if status != reqwest::StatusCode::OK {
                 let diagnostic =
                     forge_maven_response_diagnostic(url, status, content_length, limit);
-                if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                    if attempt < 2 {
-                        let delay = Duration::from_millis(250 * (1 << attempt));
-                        eprintln!(
-                            "[forge-maven] {diagnostic} action=retry attempt={} max_attempts=3 delay_ms={}",
-                            attempt + 1,
-                            delay.as_millis()
-                        );
-                        thread::sleep(delay);
-                        continue;
-                    }
-                    return Err(format!(
-                        "{diagnostic}; retries_exhausted=2; hint=temporary official CDN/origin failure, retry installation later"
-                    ));
-                }
                 if status == reqwest::StatusCode::NOT_FOUND {
-                    let ipv4_note = if parsed.host_str() == Some("maven.minecraftforge.net") {
+                    let note = if parsed.host_str() == Some("maven.minecraftforge.net") {
                         "; ipv4_fallback=attempted"
                     } else {
                         ""
                     };
                     return Err(format!(
-                        "{diagnostic}{ipv4_note}; hint=verify the pinned artifact coordinate and official CDN publication"
+                        "{diagnostic}{note}; hint=verify the pinned artifact coordinate and official CDN publication"
                     ));
+                }
+                if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    return Err(format!("{diagnostic}; retryable=true"));
                 }
                 return Err(diagnostic);
             }
-            Err(error) => {
-                if attempt < 2 {
-                    let delay = Duration::from_millis(250 * (1 << attempt));
-                    eprintln!(
-                        "[forge-maven] host={} url={} error={} action=retry attempt={} max_attempts=3 delay_ms={}",
-                        parsed.host_str().unwrap_or("unknown"),
-                        url,
-                        error,
-                        attempt + 1,
-                        delay.as_millis()
-                    );
-                    thread::sleep(delay);
-                    continue;
-                }
+            if content_length.is_some_and(|length| length == 0 || length > limit) {
                 return Err(format!(
-                    "Forge Maven request failed: host={} url={} retries_exhausted=2 error={error}",
-                    parsed.host_str().unwrap_or("unknown"),
-                    url
+                    "{}; invalid_content_length=true",
+                    forge_maven_response_diagnostic(url, status, content_length, limit)
                 ));
             }
+            let (temp, mut output) = create_unique_forge_part(parent, target)?;
+            let transfer = (|| -> Result<(), String> {
+                let mut written = 0u64;
+                let mut buf = [0u8; 64 * 1024];
+                loop {
+                    if cancelled.load(Ordering::SeqCst) {
+                        return Err("official Forge download cancelled".into());
+                    }
+                    let count = reply
+                        .read(&mut buf)
+                        .map_err(|e| format!("Forge Maven body read failed: {e}"))?;
+                    if count == 0 {
+                        break;
+                    }
+                    written = written.checked_add(count as u64).ok_or("size overflow")?;
+                    if written > limit {
+                        return Err("Forge Maven transfer exceeded file limit".into());
+                    }
+                    output.write_all(&buf[..count]).map_err(|e| e.to_string())?;
+                }
+                output.flush().map_err(|e| e.to_string())?;
+                drop(output);
+                verify(&temp, sha1, size, limit)?;
+                replace_forge_cache_file(&temp, target)?;
+                Ok(())
+            })();
+            if transfer.is_err() {
+                let _ = fs::remove_file(&temp);
+            }
+            transfer
+        })();
+        match attempt_result {
+            Ok(()) => return Ok(()),
+            Err(error) if cancelled.load(Ordering::SeqCst) => return Err(error),
+            Err(error) if error.contains("404") || error.contains("NOT_FOUND") => {
+                return Err(error)
+            }
+            Err(error) if error.contains("IPv4 fallback failed") => return Err(error),
+            Err(error) if attempt < 2 => {
+                let delay = Duration::from_millis(250 * (1 << attempt));
+                eprintln!(
+                    "[forge-maven] host={} url={} error={} action=retry attempt={} max_attempts=3 delay_ms={}",
+                    parsed.host_str().unwrap_or("unknown"),
+                    url,
+                    error,
+                    attempt + 1,
+                    delay.as_millis()
+                );
+                thread::sleep(delay);
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Forge Maven download failed after 3 attempts: {error}"
+                ))
+            }
         }
     }
-    let mut reply = reply.ok_or_else(|| {
-        format!(
-            "Forge Maven request produced no response: host={} url={}",
-            parsed.host_str().unwrap_or("unknown"),
-            url
-        )
-    })?;
-
-    let parent = target.parent().ok_or("invalid verified cache parent")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    no_symlink(parent)?;
-    let temp = target.with_extension("tl-verified-download");
-    let mut output = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temp)
-        .map_err(|e| e.to_string())?;
-    let result = (|| -> Result<(), String> {
-        let mut written = 0u64;
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            if cancelled.load(Ordering::SeqCst) {
-                return Err("official Forge download cancelled".into());
-            }
-            let count = reply.read(&mut buf).map_err(|e| e.to_string())?;
-            if count == 0 {
-                break;
-            }
-            written = written.checked_add(count as u64).ok_or("size overflow")?;
-            if written > limit {
-                return Err("Forge Maven transfer exceeded file limit".into());
-            }
-            output.write_all(&buf[..count]).map_err(|e| e.to_string())?;
-        }
-        output.sync_all().map_err(|e| e.to_string())?;
-        drop(output);
-        verify(&temp, sha1, size, limit)?;
-        fs::rename(&temp, target).map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    Err("Forge Maven download retries exhausted".into())
 }
+
 fn extract_verified_entry(
     installer: &Path,
     name: &str,
@@ -698,18 +753,22 @@ pub fn prepare_official_windows_1165_with_metrics(
         .ok_or("missing official Mojang client URL")?;
     verify(&minecraft_client, client_sha, None, MAX_LIB)?;
     let client = network_client()?;
+    let ipv4_client = network_client_ipv4()?;
+    let prefer_ipv4 = AtomicBool::new(false);
     let forge_cache = data_dir.join("cache").join("forge-official");
     fs::create_dir_all(&forge_cache).map_err(|e| e.to_string())?;
     let installer = forge_cache.join(release.installer_filename());
     fetch_verified(
         &client,
+        &ipv4_client,
+        &prefer_ipv4,
         &installer,
         &release.installer_url(),
         release.installer_sha1,
         None,
         32 * 1024 * 1024,
         cancelled,
-        metrics,
+        |hit| metrics.record_cache(crate::metrics::ImportPhase::Download, hit),
     )?;
     let profile_json = installer_json(&installer, "install_profile.json")?;
     let derived_text = installer_json(&installer, "version.json")?;
@@ -719,8 +778,8 @@ pub fn prepare_official_windows_1165_with_metrics(
         .map_err(|e| format!("official Forge metadata audit failed: {e}"))?;
     let audit =
         audit_official_forge_metadata(&profile_json, &derived).map_err(|e| e.to_string())?;
-    let mut artifact_map = BTreeMap::<String, VerifiedProcessorJar>::new();
     let mut artifact_targets = BTreeSet::new();
+    let mut artifact_tasks = Vec::new();
     for req in audit
         .profile_libraries
         .iter()
@@ -732,26 +791,98 @@ pub fn prepare_official_windows_1165_with_metrics(
             }
             let rel = crate::safe_path(&req.relative_path).map_err(|e| e.to_string())?;
             let destination = forge_cache.join("libraries").join(rel);
-            fetch_verified(
-                &client,
-                &destination,
-                url,
-                &req.sha1,
-                Some(req.size_bytes),
-                MAX_LIB,
-                cancelled,
-                metrics,
-            )?;
-            artifact_map.insert(
+            artifact_tasks.push((
                 req.coordinate.clone(),
-                VerifiedProcessorJar {
-                    coordinate: req.coordinate.clone(),
-                    path: destination,
-                    sha1: req.sha1.clone(),
-                    source: url.to_owned(),
-                },
-            );
+                destination,
+                url.to_owned(),
+                req.sha1.clone(),
+                req.size_bytes,
+            ));
         }
+    }
+    let next_artifact = std::sync::atomic::AtomicUsize::new(0);
+    let stop_artifacts = AtomicBool::new(false);
+    let artifact_error = Mutex::new(None::<String>);
+    let artifact_results = Mutex::new(Vec::<VerifiedProcessorJar>::new());
+    let client = &client;
+    let ipv4_client = &ipv4_client;
+    let prefer_ipv4 = &prefer_ipv4;
+    let artifact_tasks = &artifact_tasks;
+    let workers = 8usize.min(artifact_tasks.len());
+    {
+        let metrics_lock = Mutex::new(&mut *metrics);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let next_artifact = &next_artifact;
+                let stop_artifacts = &stop_artifacts;
+                let artifact_error = &artifact_error;
+                let artifact_results = &artifact_results;
+                let metrics_lock = &metrics_lock;
+                scope.spawn(move || loop {
+                    if cancelled.load(Ordering::SeqCst) || stop_artifacts.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let index = next_artifact.fetch_add(1, Ordering::Relaxed);
+                    let Some((coordinate, destination, url, sha1, size)) =
+                        artifact_tasks.get(index)
+                    else {
+                        break;
+                    };
+                    let download_result = fetch_verified(
+                        client,
+                        ipv4_client,
+                        prefer_ipv4,
+                        destination,
+                        url,
+                        sha1,
+                        Some(*size),
+                        MAX_LIB,
+                        cancelled,
+                        |hit| {
+                            metrics_lock
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .record_cache(crate::metrics::ImportPhase::Download, hit);
+                        },
+                    );
+                    if let Err(error) = download_result {
+                        stop_artifacts.store(true, Ordering::SeqCst);
+                        let mut slot = artifact_error
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if slot.is_none() {
+                            *slot = Some(error);
+                        }
+                        break;
+                    }
+                    let mut results = artifact_results
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    results.push(VerifiedProcessorJar {
+                        coordinate: coordinate.clone(),
+                        path: destination.clone(),
+                        sha1: sha1.clone(),
+                        source: url.clone(),
+                    });
+                });
+            }
+        });
+    }
+    if let Some(error) = artifact_error
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        return Err(error);
+    }
+    if cancelled.load(Ordering::SeqCst) {
+        return Err("official Forge install cancelled".into());
+    }
+    let mut artifact_map = BTreeMap::<String, VerifiedProcessorJar>::new();
+    for artifact in artifact_results
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        artifact_map.insert(artifact.coordinate.clone(), artifact);
     }
     let java_sha = observed_sha1(java_path)?;
     let exec_parent = data_dir.join("cache").join("forge-execution");
@@ -1222,6 +1353,80 @@ mod tests {
         )
         .is_err());
         assert!(!cache.exists());
+    }
+
+    #[test]
+    fn forge_download_parts_are_unique_when_stale_parts_exist() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("library.jar");
+        let (first, first_file) = create_unique_forge_part(temp.path(), &target).unwrap();
+        drop(first_file);
+        let (second, second_file) = create_unique_forge_part(temp.path(), &target).unwrap();
+        drop(second_file);
+        assert_ne!(first, second);
+        assert!(first.exists());
+        assert!(second.exists());
+        fs::remove_file(first).unwrap();
+        fs::remove_file(second).unwrap();
+    }
+
+    #[test]
+    fn replace_forge_cache_file_clears_readonly_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("forge-lib.jar");
+        let part = temp.path().join(".forge-lib.jar.part");
+        fs::write(&target, b"old-readonly-bytes").unwrap();
+        let mut perms = fs::metadata(&target).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&target, perms).unwrap();
+        fs::write(&part, b"new-verified-bytes").unwrap();
+
+        replace_forge_cache_file(&part, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new-verified-bytes");
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn successful_forge_ipv4_fallback_is_remembered_for_the_session() {
+        let prefer_ipv4 = AtomicBool::new(false);
+        remember_ipv4_success(
+            Some("maven.minecraftforge.net"),
+            reqwest::StatusCode::OK,
+            &prefer_ipv4,
+        );
+        assert!(prefer_ipv4.load(Ordering::Relaxed));
+
+        let unrelated = AtomicBool::new(false);
+        remember_ipv4_success(
+            Some("repo.maven.apache.org"),
+            reqwest::StatusCode::OK,
+            &unrelated,
+        );
+        assert!(!unrelated.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn ipv4_fallback_is_limited_to_forge_maven_timeout_or_not_found() {
+        assert!(should_retry_maven_via_ipv4(
+            Some("maven.minecraftforge.net"),
+            None,
+            true
+        ));
+        assert!(should_retry_maven_via_ipv4(
+            Some("maven.minecraftforge.net"),
+            Some(reqwest::StatusCode::NOT_FOUND),
+            false
+        ));
+        assert!(!should_retry_maven_via_ipv4(
+            Some("repo.maven.apache.org"),
+            None,
+            true
+        ));
+        assert!(!should_retry_maven_via_ipv4(
+            Some("maven.minecraftforge.net"),
+            Some(reqwest::StatusCode::FORBIDDEN),
+            false
+        ));
     }
 
     #[test]

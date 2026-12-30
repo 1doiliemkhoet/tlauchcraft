@@ -4,9 +4,10 @@
 use sha1::{Digest, Sha1};
 use std::{
     fs::{self, File, OpenOptions},
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::Mutex,
 };
 use tl_game::{
     metadata::{plan_asset_objects, plan_version, FileRole},
@@ -83,6 +84,13 @@ fn copy_verified(
     let parent = target.parent().ok_or("no destination parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     safe_ancestors(parent)?;
+    match fs::hard_link(source, &target) {
+        Ok(()) => return verify_bytes(&target, sha1, bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return verify_bytes(&target, sha1, bytes);
+        }
+        Err(_) => {}
+    }
     let mut input = File::open(source).map_err(|e| e.to_string())?;
     let mut output = OpenOptions::new()
         .write(true)
@@ -93,7 +101,7 @@ fn copy_verified(
         if count != bytes {
             return Err(std::io::Error::other("partial cache copy"));
         }
-        output.sync_all()
+        output.flush()
     });
     if let Err(e) = copy_result {
         drop(output);
@@ -106,6 +114,53 @@ fn copy_verified(
 /// Resolve SHA-1-verified native archives AFTER they have been copied from the
 /// shared Mojang cache into this private instance's libraries/. The Windows
 /// extractor deliberately refuses to read archives outside that instance root.
+fn copy_many_verified(
+    tasks: &[(PathBuf, String, String, u64)],
+    stage: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let first_error = Mutex::new(None::<String>);
+    let workers = 8usize.min(tasks.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let next = &next;
+            let stop = &stop;
+            let first_error = &first_error;
+            scope.spawn(move || loop {
+                if cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some((source, relative, sha1, bytes)) = tasks.get(index) else {
+                    break;
+                };
+                if let Err(error) = copy_verified(source, stage, relative, sha1, *bytes) {
+                    stop.store(true, Ordering::SeqCst);
+                    let mut slot = first_error
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if slot.is_none() {
+                        *slot = Some(error);
+                    }
+                    break;
+                }
+            });
+        }
+    });
+    if let Some(error) = first_error
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        return Err(error);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled during parallel Forge stage copy".into());
+    }
+    Ok(())
+}
+
 fn staged_native_archives(
     cached_archives: &[PathBuf],
     mojang_cache: &Path,
@@ -205,11 +260,9 @@ pub fn assemble_forge_stage(
     let index_json = serde_json::from_slice(&fs::read(&index.target).map_err(|e| e.to_string())?)
         .map_err(|e| format!("Mojang asset index unreadable: {e}"))?;
     let assets = plan_asset_objects(&index_json, mojang_cache).map_err(|e| e.to_string())?;
-    let mut installed = 0usize;
+    let mut minecraft_tasks = Vec::new();
+    let installed = plan.len() + assets.len();
     for entry in plan.iter().chain(&assets) {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled during cache assembly".into());
-        }
         let relative = entry
             .target
             .strip_prefix(mojang_cache)
@@ -222,8 +275,7 @@ pub fn assemble_forge_stage(
                 .map_err(|e| e.to_string())?
                 .len(),
         );
-        copy_verified(&entry.target, stage, &relative, &entry.sha1, expected)?;
-        installed += 1;
+        minecraft_tasks.push((entry.target.clone(), relative, entry.sha1.clone(), expected));
         if entry.role == FileRole::ClientJar {
             let id = &forge.derived_version_id;
             if !id
@@ -232,24 +284,29 @@ pub fn assemble_forge_stage(
             {
                 return Err("unsafe derived Forge version identifier".into());
             }
-            // Inherited Forge uses parent Minecraft's official client bytes,
-            // but tl-game plans the selected derived version's client path.
-            let selected = format!("versions/{id}/{id}.jar");
-            copy_verified(&entry.target, stage, &selected, &entry.sha1, expected)?;
+            minecraft_tasks.push((
+                entry.target.clone(),
+                format!("versions/{id}/{id}.jar"),
+                entry.sha1.clone(),
+                expected,
+            ));
         }
     }
-    for entry in &forge.libraries {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled during Forge library assembly".into());
-        }
-        copy_verified(
-            &entry.path,
-            stage,
-            &format!("libraries/{}", entry.relative_path),
-            &entry.official_sha1,
-            entry.size_bytes,
-        )?;
-    }
+    copy_many_verified(&minecraft_tasks, stage, cancel)?;
+
+    let forge_tasks = forge
+        .libraries
+        .iter()
+        .map(|entry| {
+            (
+                entry.path.clone(),
+                format!("libraries/{}", entry.relative_path),
+                entry.official_sha1.clone(),
+                entry.size_bytes,
+            )
+        })
+        .collect::<Vec<_>>();
+    copy_many_verified(&forge_tasks, stage, cancel)?;
     // The native extractor takes verified official Windows archives and must
     // refuse an occupied target, so existing world/game files are never replaced.
     let natives = stage.join("natives");
@@ -349,6 +406,42 @@ mod tests {
             b"tampered"
         );
         assert!(copy_verified(&input, &stage, "../escape", &sha, 8).is_err());
+    }
+
+    #[test]
+    fn copy_many_verified_copies_in_parallel_and_honors_cancel() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let stage = root.join("parallel.staging");
+        fs::create_dir(&stage).unwrap();
+
+        let mut tasks = Vec::new();
+        for index in 0..12 {
+            let source = root.join(format!("lib-{index}.jar"));
+            let payload = format!("verified-jar-payload-{index}");
+            fs::write(&source, payload.as_bytes()).unwrap();
+            let sha = format!("{:x}", Sha1::digest(payload.as_bytes()));
+            tasks.push((
+                source,
+                format!("libraries/example/lib-{index}.jar"),
+                sha,
+                payload.len() as u64,
+            ));
+        }
+
+        copy_many_verified(&tasks, &stage, &AtomicBool::new(false)).unwrap();
+        for index in 0..12 {
+            let copied = stage.join(format!("libraries/example/lib-{index}.jar"));
+            assert_eq!(
+                fs::read(copied).unwrap(),
+                format!("verified-jar-payload-{index}").as_bytes()
+            );
+        }
+
+        let cancelled_stage = root.join("cancelled.staging");
+        fs::create_dir(&cancelled_stage).unwrap();
+        assert!(copy_many_verified(&tasks, &cancelled_stage, &AtomicBool::new(true)).is_err());
+        assert!(!cancelled_stage.join("libraries").exists());
     }
 
     #[test]
