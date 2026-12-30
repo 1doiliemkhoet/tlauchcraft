@@ -90,8 +90,14 @@ mod tests {
         ));
         assert!(is_out_of_memory("GC overhead limit exceeded"));
         assert!(!is_out_of_memory("Exception in server tick loop"));
-        assert!(!is_out_of_memory("[Server thread/INFO]: <Steve> java heap space"));
-        assert!(!is_out_of_memory("[Server thread/INFO]: <Alex> java.lang.OutOfMemoryError"));
-        assert!(is_out_of_memory("java.lang.OutOfMemoryError: Java heap space"));
+        assert!(!is_out_of_memory(
+            "[Server thread/INFO]: <Steve> java heap space"
+        ));
+        assert!(!is_out_of_memory(
+            "[Server thread/INFO]: <Alex> java.lang.OutOfMemoryError"
+        ));
+        assert!(is_out_of_memory(
+            "java.lang.OutOfMemoryError: Java heap space"
+        ));
     }
 }
