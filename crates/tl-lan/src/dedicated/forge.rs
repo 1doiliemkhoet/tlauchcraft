@@ -188,7 +188,8 @@ fn run_forge_installer(java: &Path, installer: &Path, working_directory: &Path) 
 }
 
 fn has_forge_layout(root: &Path) -> bool {
-    (root.join("user_jvm_args.txt").is_file() && find_forge_args(root).is_ok())\n        || has_forge_installer(root)
+    (root.join("user_jvm_args.txt").is_file() && find_forge_args(root).is_ok())
+        || has_forge_installer(root)
 }
 
 fn discover_pack_root(root: &Path) -> Result<PathBuf> {
