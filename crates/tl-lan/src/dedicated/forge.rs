@@ -130,7 +130,7 @@ fn find_forge_installer(root: &Path) -> Result<Option<PathBuf>> {
                 continue;
             }
             let canonical = fs::canonicalize(entry.path())?;
-            if !canonical.starts_with(root) {
+            if !canonical.starts_with(&root) {
                 return Err(DedicatedServerError::InvalidServerPack(
                     "Forge installer escaped server pack".into(),
                 ));
