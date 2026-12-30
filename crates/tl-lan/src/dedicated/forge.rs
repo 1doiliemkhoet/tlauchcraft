@@ -168,9 +168,7 @@ fn run_forge_installer(java: &Path, installer: &Path, working_directory: &Path) 
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let mut child = command.spawn().map_err(|error| {
-        DedicatedServerError::ForgeLauncherNotFound(format!(
-            "cannot run Forge installer: {error}"
-        ))
+        DedicatedServerError::ForgeLauncherNotFound(format!("cannot run Forge installer: {error}"))
     })?;
     let deadline = Instant::now() + Duration::from_secs(300);
     loop {
