@@ -12,7 +12,7 @@ jobs:
       - name: Checkout exact PR HEAD under test
         uses: actions/checkout@v4
         with:
-          ref: 355362e236c8f36421bf968490dc71fa4e05f405
+          ref: c816ee4be66f3ca50bbc8c739df6c3ed5036ef5f
       - name: Install stable Rust with rustfmt and clippy
         uses: dtolnay/rust-toolchain@stable
         with:
