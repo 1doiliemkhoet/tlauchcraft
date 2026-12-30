@@ -114,8 +114,9 @@ fn find_forge_args(root: &Path) -> Result<(PathBuf, String)> {
 }
 
 fn find_forge_installer(root: &Path) -> Result<Option<PathBuf>> {
+    let root = fs::canonicalize(root)?;
     let mut matches = Vec::new();
-    for entry in fs::read_dir(root)? {
+    for entry in fs::read_dir(&root)? {
         let entry = entry?;
         let metadata = fs::symlink_metadata(entry.path())?;
         if metadata_is_link_or_reparse(&metadata) || !metadata.is_file() {
