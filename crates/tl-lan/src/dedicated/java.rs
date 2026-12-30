@@ -38,7 +38,14 @@ pub fn parse_java_major(output: &str) -> Option<u32> {
 }
 
 fn inspect(executable: &Path) -> Option<(u32, String)> {
-    let output = Command::new(executable).arg("-version").output().ok()?;
+    let mut command = Command::new(executable);
+    command.arg("-version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let output = command.output().ok()?;
     if !output.status.success() {
         return None;
     }
