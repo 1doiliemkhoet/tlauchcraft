@@ -812,6 +812,11 @@ fn execute(
             .stdin(Stdio::null())
             .stdout(Stdio::from(output))
             .stderr(Stdio::from(errors));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
         let mut child =
             if windows_guarded {
                 #[cfg(windows)]
@@ -1260,15 +1265,17 @@ mod tests {
         let jar = target.join("processor.jar");
         fs::write(&jar, b"processor bytes").unwrap();
 
-        let status = std::process::Command::new("cmd.exe")
-            .args([
+        let mut junction_command = std::process::Command::new("cmd.exe");
+        junction_command.args([
                 "/C",
                 "mklink",
                 "/J",
                 junction.to_str().unwrap(),
                 target.to_str().unwrap(),
-            ])
-            .status()
+            ]);
+        use std::os::windows::process::CommandExt;
+        junction_command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let status = junction_command.status()
             .expect("Windows cmd.exe must be available for junction regression");
         assert!(status.success(), "could not create directory junction");
 
@@ -1722,16 +1729,17 @@ mod tests {
         let target = root.join("real-cache");
         let junction = root.join("cache-junction");
         fs::create_dir_all(target.join("generated")).unwrap();
-        let status = std::process::Command::new("cmd.exe")
-            .args([
+        let mut junction_command = std::process::Command::new("cmd.exe");
+        junction_command.args([
                 "/C",
                 "mklink",
                 "/J",
                 junction.to_str().unwrap(),
                 target.to_str().unwrap(),
-            ])
-            .status()
-            .unwrap();
+            ]);
+        use std::os::windows::process::CommandExt;
+        junction_command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let status = junction_command.status().unwrap();
         assert!(status.success());
         let pins = [
             (
@@ -1768,9 +1776,10 @@ mod tests {
                 "/J",
                 output_link.to_str().unwrap(),
                 output_target.to_str().unwrap(),
-            ])
-            .status()
-            .unwrap();
+            ]);
+        use std::os::windows::process::CommandExt;
+        junction_command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let status = junction_command.status().unwrap();
         assert!(status.success());
         let output_request = cache_test_request(&output_cache, &pins);
         assert!(restore_verified_processor_execution_from_cache_with_pins(
