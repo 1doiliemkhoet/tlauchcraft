@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::{collections::{HashMap, VecDeque}, net::Ipv4Addr, path::PathBuf, sync::{Arc, Mutex}, time::Duration};
+use std::{collections::{HashMap, VecDeque}, net::Ipv4Addr, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tl_lan::dedicated::instance::validate_server_id;
 use tl_lan::dedicated::{
@@ -11,12 +11,16 @@ use tl_lan::dedicated::{
 };
 
 const MAX_LOG_LINES: usize = 2_000;
+const MAX_IPC_LOG_LINES: usize = 400;
+const MAX_LOG_LINE_BYTES: usize = 2_048;
+const JAVA_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Default)]
 pub struct ServerOpsState {
     managers: Arc<Mutex<HashMap<String, Arc<Mutex<DedicatedServerManager>>>>>,
     logs: Arc<Mutex<HashMap<String, VecDeque<ServerLog>>>>,
     statuses: Arc<Mutex<HashMap<String, ProcessState>>>,
+    java17_cache: Arc<Mutex<Option<(Instant, bool)>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,7 +110,51 @@ fn manager_for(state: &ServerOpsState, server_id: &str) -> Result<Arc<Mutex<Dedi
     let mut all = state.managers.lock().map_err(|_| "SERVER_STATE_LOCK: poisoned".to_string())?;
     Ok(all.entry(server_id.to_owned()).or_insert_with(|| Arc::new(Mutex::new(DedicatedServerManager::new()))).clone())
 }
-fn push_log(state: &ServerOpsState, server_id: &str, log: ServerLog) {
+fn truncate_log_line(mut line: String) -> String {
+    if line.len() > MAX_LOG_LINE_BYTES {
+        let mut end = MAX_LOG_LINE_BYTES.saturating_sub('…'.len_utf8()).min(line.len());
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        line.truncate(end);
+        line.push('…');
+    }
+    line
+}
+
+fn bounded_log_tail(logs: &VecDeque<ServerLog>) -> Vec<ServerLog> {
+    logs.iter()
+        .rev()
+        .take(MAX_IPC_LOG_LINES)
+        .cloned()
+        .map(|mut log| {
+            log.line = truncate_log_line(log.line);
+            log
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
+}
+
+fn cached_java17_available(
+    cache: &Mutex<Option<(Instant, bool)>>,
+    now: Instant,
+    discover: impl FnOnce() -> bool,
+) -> bool {
+    let mut cached = cache.lock().expect("Java discovery cache poisoned");
+    if let Some((checked_at, available)) = *cached {
+        if now.saturating_duration_since(checked_at) < JAVA_DISCOVERY_CACHE_TTL {
+            return available;
+        }
+    }
+    let available = discover();
+    *cached = Some((now, available));
+    available
+}
+
+fn push_log(state: &ServerOpsState, server_id: &str, mut log: ServerLog) {
+    log.line = truncate_log_line(log.line);
     if let Ok(mut all) = state.logs.lock() {
         let ring = all.entry(server_id.to_owned()).or_default();
         ring.push_back(log);
@@ -124,6 +172,7 @@ fn collect_events(app: AppHandle, state: ServerOpsState, server_id: String, mana
                         let _ = app.emit("server:state-changed", ServerStateEvent { server_id: server_id.clone(), from, to });
                     }
                     ServerEvent::Output { stream, line } => {
+                        let line = truncate_log_line(line);
                         let stream = format!("{stream:?}");
                         push_log(&state, &server_id, ServerLog { stream: stream.clone(), line: line.clone() });
                         if let Some((_, tail)) = line.rsplit_once(": ") {
@@ -137,7 +186,7 @@ fn collect_events(app: AppHandle, state: ServerOpsState, server_id: String, mana
                     }
                     ServerEvent::Ready => { if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::Running); } let _ = app.emit("server:startup-ready", serde_json::json!({"server_id":server_id})); }
                     ServerEvent::Crashed { exit_code } => { if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::Crashed); } let _ = app.emit("server:crashed", serde_json::json!({"server_id":server_id,"exit_code":exit_code})); }
-                    ServerEvent::OutOfMemory { line } => { if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::OomDetected); } let _ = app.emit("server:oom", serde_json::json!({"server_id":server_id,"line":line})); }
+                    ServerEvent::OutOfMemory { line } => { let line = truncate_log_line(line); if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::OomDetected); } let _ = app.emit("server:oom", serde_json::json!({"server_id":server_id,"line":line})); }
                     ServerEvent::Stopped { forced, exit_code } => {
                         if let Ok(mut statuses) = state.statuses.lock() { statuses.insert(server_id.clone(), ProcessState::Stopped); }
                         let _ = app.emit("server:state-changed", serde_json::json!({"server_id":server_id,"state":"Stopped","forced":forced,"exit_code":exit_code}));
@@ -183,11 +232,14 @@ pub async fn server_import_pack(app: AppHandle, archive_path: String, server_id:
     }).await.map_err(|e| format!("IMPORT_WORKER: {e}"))?
 }
 #[tauri::command]
-pub fn server_get_details(app: AppHandle, server_id: String) -> Result<ServerDetails, String> {
+pub fn server_get_details(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String) -> Result<ServerDetails, String> {
     let p = paths(&app, &server_id)?;
     let manifest = serde_json::from_slice(&std::fs::read(&p.manifest).map_err(|e| format!("IO_ERROR: {e}"))?)
         .map_err(|e| format!("INVALID_SERVER_CONFIGURATION: {e}"))?;
-    Ok(ServerDetails { manifest, java_17_available: discover_java17(None).is_ok() })
+    let java_17_available = cached_java17_available(&state.java17_cache, Instant::now(), || {
+        discover_java17(None).is_ok()
+    });
+    Ok(ServerDetails { manifest, java_17_available })
 }
 #[tauri::command]
 pub fn server_get_status(state: State<'_, ServerOpsState>, server_id: String) -> Result<ServerStatus, String> {
@@ -271,7 +323,7 @@ pub fn server_reset_crash(state: State<'_, ServerOpsState>, server_id: String) -
 pub fn server_get_logs(state: State<'_, ServerOpsState>, server_id: String) -> Result<Vec<ServerLog>, String> {
     validate_server_id(&server_id).map_err(|e| format!("INVALID_SERVER_ID: {e}"))?;
     let all = state.logs.lock().map_err(|_| "SERVER_LOG_LOCK: poisoned".to_string())?;
-    Ok(all.get(&server_id).map(|q| q.iter().cloned().collect()).unwrap_or_default())
+    Ok(all.get(&server_id).map(bounded_log_tail).unwrap_or_default())
 }
 #[tauri::command]
 pub fn server_update_config(app: AppHandle, state: State<'_, ServerOpsState>, server_id: String, bind: String, port: u16, trusted_lan: bool, view_distance: u8, simulation_distance: u8, online_mode: bool) -> Result<String, String> {
@@ -341,6 +393,46 @@ impl ServerOpsState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[test]
+    fn log_ipc_returns_only_the_newest_bounded_tail_and_truncates_long_lines() {
+        let mut logs = VecDeque::new();
+        for index in 0..(MAX_IPC_LOG_LINES + 25) {
+            logs.push_back(ServerLog {
+                stream: "Stdout".into(),
+                line: format!("line-{index}"),
+            });
+        }
+        logs.back_mut().unwrap().line = "x".repeat(MAX_LOG_LINE_BYTES + 100);
+        let tail = bounded_log_tail(&logs);
+        assert_eq!(tail.len(), MAX_IPC_LOG_LINES);
+        assert_eq!(tail.first().unwrap().line, "line-25");
+        assert!(tail.last().unwrap().line.len() <= MAX_LOG_LINE_BYTES);
+        assert!(tail.last().unwrap().line.ends_with('…'));
+    }
+
+    #[test]
+    fn java17_discovery_cache_reuses_result_until_ttl_expires() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache = Mutex::new(None);
+        let calls = AtomicUsize::new(0);
+        let start = Instant::now();
+        assert!(cached_java17_available(&cache, start, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            true
+        }));
+        assert!(cached_java17_available(&cache, start + Duration::from_secs(20), || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            false
+        }));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!cached_java17_available(&cache, start + JAVA_DISCOVERY_CACHE_TTL, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            false
+        }));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
     #[test]
     fn validates_server_id_before_manager_lookup() {
         assert!(validate_server_id("../world").is_err());
