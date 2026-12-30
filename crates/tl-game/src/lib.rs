@@ -567,6 +567,7 @@ pub(crate) fn install_file_with_client(
     cancelled: &AtomicBool,
     agent: &Client,
     allowed_cache_root: Option<&Path>,
+    stop_scheduling: Option<&AtomicBool>,
 ) -> Result<(), GameError> {
     if !spec.url.starts_with("https://") || spec.url.contains('@') || spec.url.contains('#') {
         return Err(GameError::InvalidInput(
@@ -594,7 +595,7 @@ pub(crate) fn install_file_with_client(
     {
         return Ok(());
     }
-    if cancelled.load(Ordering::Relaxed) {
+    if cancelled.load(Ordering::Relaxed) || stop_scheduling.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
         return Err(GameError::Cancelled);
     }
     let parent = spec
