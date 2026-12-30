@@ -420,6 +420,8 @@ fn create_unique_forge_part(parent: &Path, target: &Path) -> Result<(PathBuf, Fi
     Err("could not allocate unique Forge .part file".into())
 }
 
+// Clearing the read-only attribute is intentional for replacing verified cache files.
+#[allow(clippy::permissions_set_readonly_false)]
 fn replace_forge_cache_file(part: &Path, target: &Path) -> Result<(), String> {
     if let Ok(metadata) = fs::symlink_metadata(target) {
         if metadata.permissions().readonly() {

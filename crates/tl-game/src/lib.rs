@@ -415,6 +415,8 @@ fn is_internal_mojang_cache(path: &Path, allowed_cache_root: Option<&Path>) -> b
 
 /// Replace only a previously validated cache object. Retry transient Windows
 /// Defender/AV sharing violations and clear a read-only bit before replacement.
+// Clearing the read-only attribute is intentional for replacing verified cache files.
+#[allow(clippy::permissions_set_readonly_false)]
 fn replace_cache_file(part: &Path, target: &Path) -> Result<(), GameError> {
     if let Ok(metadata) = fs::symlink_metadata(target) {
         if metadata.permissions().readonly() {

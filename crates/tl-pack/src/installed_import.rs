@@ -1062,6 +1062,8 @@ fn unique_local_object_part_path(parent: &Path, hash: &str) -> Result<PathBuf, S
     Err("Could not allocate unique Mojang asset import staging path".into())
 }
 
+// Clearing the read-only attribute is intentional for replacing verified cache files.
+#[allow(clippy::permissions_set_readonly_false)]
 fn replace_local_cache_file(part: &Path, target: &Path) -> Result<(), String> {
     if let Ok(metadata) = fs::symlink_metadata(target) {
         if metadata.permissions().readonly() {
