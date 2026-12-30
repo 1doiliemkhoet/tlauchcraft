@@ -51,7 +51,7 @@ export default function DedicatedServerPanel() {
   const [status,setStatus]=useState<DedicatedProcessState>('Stopped');
   const [players,setPlayers]=useState<DedicatedServerPlayer[]>([]);
   const [backups,setBackups]=useState<DedicatedServerBackup[]>([]);
-  const [details,setDetails]=useState<{java_17_available:boolean}|null>(null);
+  const [details,setDetails]=useState<{java_17_available:boolean;java_17_checked:boolean}|null>(null);
   const [archive,setArchive]=useState('');
   const [newId,setNewId]=useState('');
   const [displayName,setDisplayName]=useState('');
