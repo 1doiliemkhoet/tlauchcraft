@@ -4,7 +4,7 @@
 use sha1::{Digest, Sha1};
 use std::{
     fs::{self, File, OpenOptions},
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     sync::Mutex,

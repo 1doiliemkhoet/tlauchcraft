@@ -779,6 +779,10 @@ fn copy_verified_local_mod(
     result
 }
 
+fn observed_hashes_cancelled(path: &Path, cancelled: &AtomicBool) -> Result<(u64, String, String), String> {
+    observed_hashes_cancelled(path, &AtomicBool::new(false))
+}
+
 fn observed_hashes(path: &Path) -> Result<(u64, String, String), String> {
     observed_hashes_cancelled(path, &AtomicBool::new(false))
 }
@@ -906,6 +910,10 @@ fn observed_sha1_regular_file_cancelled(path: &Path, cancelled: &AtomicBool) -> 
         return Err("Mojang asset object changed size while hashing".into());
     }
     Ok((total, format!("{:x}", digest.finalize())))
+}
+
+fn observed_sha1_regular_file_cancelled(path: &Path, cancelled: &AtomicBool) -> Result<(u64, String), String> {
+    observed_sha1_regular_file_cancelled(path, &AtomicBool::new(false))
 }
 
 fn observed_sha1_regular_file(path: &Path) -> Result<(u64, String), String> {
@@ -1104,7 +1112,7 @@ fn import_one_curseforge_mojang_object(
                         target.display()
                     ));
                 }
-                if observed_sha1_regular_file(target)?.1 == expected_sha1 {
+                if observed_sha1_regular_file_cancelled(target, cancelled)?.1 == expected_sha1 {
                     fs::remove_file(&part).map_err(|error| error.to_string())?;
                     return Ok(());
                 }
