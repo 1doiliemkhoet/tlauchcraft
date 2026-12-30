@@ -43,7 +43,7 @@ pub struct ProcessOptions {
 impl Default for ProcessOptions {
     fn default() -> Self {
         Self {
-            ready_timeout: Duration::from_secs(180),
+            ready_timeout: Duration::from_secs(360),
             stop_timeout: Duration::from_secs(120),
             auto_restart: false,
             environment: Vec::new(),
@@ -94,9 +94,39 @@ impl std::fmt::Display for ProcessError {
 }
 impl std::error::Error for ProcessError {}
 
+/// Rejects console input that could terminate the server outside the lifecycle manager.
+pub fn validate_console_command(command: &str) -> Result<(), ProcessError> {
+    if command.trim().is_empty() {
+        return Err(ProcessError::InvalidCommand("command must not be empty".into()));
+    }
+    if command.len() > 512 {
+        return Err(ProcessError::InvalidCommand("command exceeds 512 UTF-8 bytes".into()));
+    }
+    if command.chars().any(char::is_control) {
+        return Err(ProcessError::InvalidCommand(
+            "command must not contain control characters, CR, LF or NUL".into(),
+        ));
+    }
+    let normalized = command.trim().trim_start_matches('/').trim();
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    let is_stop = |token: &str| {
+        let token = token.trim_start_matches('/');
+        token.eq_ignore_ascii_case("stop") || token.eq_ignore_ascii_case("minecraft:stop")
+    };
+    let direct_stop = tokens.first().is_some_and(|token| is_stop(token));
+    let execute_stop = tokens.iter().enumerate().any(|(index, token)| {
+        token.eq_ignore_ascii_case("run")
+            && tokens.get(index + 1).is_some_and(|next| is_stop(next))
+    });
+    if direct_stop || execute_stop {
+        return Err(ProcessError::StopCommandRequiresGracefulStop);
+    }
+    Ok(())
+}
+
 pub struct DedicatedServerManager {
     shared: Shared,
-    events: Receiver<ServerEvent>,
+    events: Mutex<Receiver<ServerEvent>>,
     events_tx: Sender<ServerEvent>,
 }
 
@@ -121,7 +151,7 @@ impl DedicatedServerManager {
                 }),
                 Condvar::new(),
             )),
-            events,
+            events: Mutex::new(events),
             events_tx,
         }
     }
@@ -144,7 +174,13 @@ impl DedicatedServerManager {
     }
 
     pub fn try_event(&self) -> Option<ServerEvent> {
-        self.events.try_recv().ok()
+        self.events.lock().ok()?.try_recv().ok()
+    }
+
+    /// Drains at most max queued events without holding the process-state lock.
+    pub fn drain_events(&self, max: usize) -> Vec<ServerEvent> {
+        let Ok(receiver) = self.events.lock() else { return Vec::new() };
+        receiver.try_iter().take(max).collect()
     }
 
     /// Holds the process-state mutex for the complete filesystem operation. This prevents
@@ -258,26 +294,7 @@ impl DedicatedServerManager {
     /// Sends one validated console command while the supervised process is Running.
     /// The stop command is intentionally reserved for stop_gracefully.
     pub fn send_command(&mut self, command: &str) -> Result<(), ProcessError> {
-        if command.is_empty() || command.trim().is_empty() {
-            return Err(ProcessError::InvalidCommand(
-                "command must not be empty".into(),
-            ));
-        }
-        if command.len() > 512 {
-            return Err(ProcessError::InvalidCommand(
-                "command exceeds 512 UTF-8 bytes".into(),
-            ));
-        }
-        if command.chars().any(char::is_control) {
-            return Err(ProcessError::InvalidCommand(
-                "command must not contain control characters, CR, LF or NUL".into(),
-            ));
-        }
-        let normalized = command.trim();
-        let without_slash = normalized.strip_prefix('/').unwrap_or(normalized);
-        if without_slash.eq_ignore_ascii_case("stop") {
-            return Err(ProcessError::StopCommandRequiresGracefulStop);
-        }
+        validate_console_command(command)?;
         let mut inner = self
             .shared
             .0
@@ -453,7 +470,7 @@ fn supervise(
                     stream,
                     line: line.clone(),
                 });
-                if is_out_of_memory(&line) && !oom {
+                if stream == OutputStream::Stderr && is_out_of_memory(&line) && !oom {
                     oom = true;
                     let mut inner = shared.0.lock().expect("process state poisoned");
                     if matches!(
