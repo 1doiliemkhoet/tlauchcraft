@@ -501,7 +501,6 @@ fn commit_download_part(
     expected_sha1: &str,
     expected_size: Option<u64>,
     allowed_cache_root: Option<&Path>,
-    stop_scheduling: Option<&AtomicBool>,
 ) -> Result<(), GameError> {
     ensure_no_symlink_ancestors(target)?;
     if is_internal_mojang_cache(target, allowed_cache_root) {
@@ -519,7 +518,6 @@ fn commit_download_part(
             Ok(_) | Err(_) => {}
         }
         replace_cache_file(part, target)?;
-        check_sha1(target, expected_sha1, expected_size)?;
         return Ok(());
     }
 

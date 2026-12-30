@@ -432,10 +432,10 @@ pub fn install_vanilla(
         None
     } else if root.file_name().is_some_and(|n| n.eq_ignore_ascii_case("mojang"))
         && root.parent().and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case("cache"))
-        && root.ancestors().all(|p| fs::symlink_metadata(p).map_or(true, |m| !m.file_type().is_symlink() && !is_reparse_point(&m)))
+        && super::ensure_no_symlink_ancestors(root).is_ok()
     {
         fs::create_dir_all(root)?;
-        fs::canonicalize(root).ok()
+        if super::ensure_no_symlink_ancestors(root).is_ok() { fs::canonicalize(root).ok() } else { None }
     } else { None };
     run_bounded_downloads(&files, MOJANG_DOWNLOAD_WORKERS, cancelled, |file, stop| {
         download_one(file, cancelled, stop, &download_client, allowed_cache_root.as_deref())
