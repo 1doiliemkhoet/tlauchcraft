@@ -411,7 +411,10 @@ pub fn snapshot_installed_folder_with_addons<F: FnMut(&'static str, usize, usize
     }
     let lan_addon = if lan_properties {
         if !crate::lan_compat::supports(game, loader_kind, loader_version) {
-            return Err("LAN Properties opt-in currently supports Forge 1.20.1/47.4.0 and 47.4.10 only".into());
+            return Err(
+                "LAN Properties opt-in currently supports Forge 1.20.1/47.4.0 and 47.4.10 only"
+                    .into(),
+            );
         }
         if seen_names
             .iter()

@@ -340,13 +340,13 @@ where
                     break;
                 };
                 if let Err(error) = download(file, stop_scheduling) {
-                    stop_scheduling.store(true, Ordering::SeqCst);
                     let mut slot = first_error
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if slot.is_none() {
                         *slot = Some(error);
                     }
+                    stop_scheduling.store(true, Ordering::SeqCst);
                     break;
                 }
             });
