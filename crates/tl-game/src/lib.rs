@@ -378,17 +378,48 @@ fn ensure_no_symlink_ancestors(path: &Path) -> Result<(), GameError> {
 
 /// Only files below the application-owned cache/mojang subtree may be repaired in place.
 /// User-selected files outside this subtree retain the original preserve-on-conflict policy.
-fn is_internal_mojang_cache(path: &Path) -> bool {
-    let components = path
-        .components()
-        .filter_map(|component| match component {
-            std::path::Component::Normal(value) => Some(value.to_string_lossy()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    components
-        .windows(2)
-        .any(|pair| pair[0].eq_ignore_ascii_case("cache") && pair[1].eq_ignore_ascii_case("mojang"))
+fn is_internal_mojang_cache(path: &Path, allowed_cache_root: Option<&Path>) -> bool {
+    use std::path::Component;
+    if path.components().any(|component| matches!(component, Component::ParentDir)) {
+        return false;
+    }
+    let Some(root) = allowed_cache_root else { return false };
+    let Some(root_parent) = root.parent() else { return false };
+    if !root.file_name().is_some_and(|name| name.eq_ignore_ascii_case("mojang"))
+        || !root_parent.file_name().is_some_and(|name| name.eq_ignore_ascii_case("cache"))
+        || ensure_no_symlink_ancestors(root).is_err()
+    {
+        return false;
+    }
+    let (Ok(canonical_root), Some(parent), Some(filename)) =
+        (fs::canonicalize(root), path.parent(), path.file_name())
+    else { return false };
+    let Ok(canonical_parent) = fs::canonicalize(parent) else { return false };
+    filename != "." && canonical_parent.starts_with(canonical_root)
+}
+
+/// Replace only a previously validated cache object. Retry transient Windows
+/// Defender/AV sharing violations and clear a read-only bit before replacement.
+fn replace_cache_file(part: &Path, target: &Path) -> Result<(), GameError> {
+    if let Ok(metadata) = fs::symlink_metadata(target) {
+        if metadata.permissions().readonly() {
+            let mut permissions = metadata.permissions();
+            permissions.set_readonly(false);
+            fs::set_permissions(target, permissions)?;
+        }
+    }
+    for attempt in 0..5 {
+        match fs::rename(part, target) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let transient = error.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(error.raw_os_error(), Some(5 | 32));
+                if !transient || attempt == 4 { return Err(GameError::Io(error)); }
+                std::thread::sleep(Duration::from_millis(25 * (1 << attempt)));
+            }
+        }
+    }
+    unreachable!()
 }
 
 /// Verify an existing target without following links. A corrupt file under cache/mojang
@@ -397,6 +428,7 @@ fn verify_existing_download_destination(
     target: &Path,
     expected_sha1: &str,
     expected_size: Option<u64>,
+    allowed_cache_root: Option<&Path>,
 ) -> Result<bool, GameError> {
     let metadata = match fs::symlink_metadata(target) {
         Ok(metadata) => metadata,
@@ -417,7 +449,7 @@ fn verify_existing_download_destination(
     }
     match check_sha1(target, expected_sha1, expected_size) {
         Ok(()) => Ok(true),
-        Err(error) if is_internal_mojang_cache(target) => {
+        Err(error) if is_internal_mojang_cache(target, allowed_cache_root) => {
             eprintln!(
                 "[mojang-cache] invalid existing object; verified replacement will be downloaded path={} reason={}",
                 target.display(),
@@ -468,9 +500,10 @@ fn commit_download_part(
     target: &Path,
     expected_sha1: &str,
     expected_size: Option<u64>,
+    allowed_cache_root: Option<&Path>,
 ) -> Result<(), GameError> {
     ensure_no_symlink_ancestors(target)?;
-    if is_internal_mojang_cache(target) {
+    if is_internal_mojang_cache(target, allowed_cache_root) {
         match fs::symlink_metadata(target) {
             Ok(metadata)
                 if metadata.file_type().is_symlink()
@@ -484,7 +517,7 @@ fn commit_download_part(
             }
             Ok(_) | Err(_) => {}
         }
-        fs::rename(part, target)?;
+        replace_cache_file(part, target)?;
         check_sha1(target, expected_sha1, expected_size)?;
         return Ok(());
     }
@@ -495,7 +528,7 @@ fn commit_download_part(
             Ok(())
         }
         Err(link_error) => {
-            match verify_existing_download_destination(target, expected_sha1, expected_size) {
+            match verify_existing_download_destination(target, expected_sha1, expected_size, allowed_cache_root) {
                 Ok(true) => {
                     fs::remove_file(part)?;
                     Ok(())
@@ -512,6 +545,7 @@ fn commit_download_part(
 
 fn download_http_client() -> Result<Client, GameError> {
     Client::builder()
+        .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(90))
         .pool_max_idle_per_host(32)
         .redirect(reqwest::redirect::Policy::none())
@@ -523,7 +557,7 @@ fn download_http_client() -> Result<Client, GameError> {
 /// requests share one HTTP connection pool and keep-alive state.
 pub fn install_file(spec: &DownloadSpec, cancelled: &AtomicBool) -> Result<(), GameError> {
     let client = download_http_client()?;
-    install_file_with_client(spec, cancelled, &client)
+    install_file_with_client(spec, cancelled, &client, None)
 }
 
 /// Download one manifest-pinned Mojang artifact through a caller-owned shared HTTP client.
@@ -531,6 +565,7 @@ pub(crate) fn install_file_with_client(
     spec: &DownloadSpec,
     cancelled: &AtomicBool,
     agent: &Client,
+    allowed_cache_root: Option<&Path>,
 ) -> Result<(), GameError> {
     if !spec.url.starts_with("https://") || spec.url.contains('@') || spec.url.contains('#') {
         return Err(GameError::InvalidInput(
@@ -554,7 +589,7 @@ pub(crate) fn install_file_with_client(
         return Err(GameError::InvalidInput("unapproved download origin".into()));
     }
     ensure_no_symlink_ancestors(&spec.target)?;
-    if verify_existing_download_destination(&spec.target, &spec.expected_sha1, spec.expected_size)?
+    if verify_existing_download_destination(&spec.target, &spec.expected_sha1, spec.expected_size, allowed_cache_root)?
     {
         return Ok(());
     }
@@ -568,64 +603,48 @@ pub(crate) fn install_file_with_client(
     fs::create_dir_all(parent)?;
     ensure_no_symlink_ancestors(parent)?;
 
-    let mut part_to_cleanup: Option<PathBuf> = None;
-    let operation = (|| -> Result<(), GameError> {
-        for attempt in 0..3 {
-            if cancelled.load(Ordering::Relaxed) {
-                return Err(GameError::Cancelled);
+    for attempt in 0..3 {
+        if cancelled.load(Ordering::Relaxed) { return Err(GameError::Cancelled); }
+        let mut part_to_cleanup = None;
+        let attempt_result = (|| -> Result<(), GameError> {
+            let mut response = agent.get(&spec.url).send()
+                .map_err(|error| GameError::NetworkFailure(error.to_string()))?;
+            if response.status() != reqwest::StatusCode::OK {
+                let status = response.status();
+                if !status.is_server_error() && status.as_u16() != 429 {
+                    return Err(GameError::NetworkFailure(format!("HTTP {status}")));
+                }
+                return Err(GameError::NetworkFailure(format!("transient HTTP {status}")));
             }
-            let response = agent.get(&spec.url).send();
-            match response {
-                Ok(mut response) if response.status() == reqwest::StatusCode::OK => {
-                    let (part, mut output) = create_unique_download_part(parent, &spec.target)?;
-                    part_to_cleanup = Some(part.clone());
-                    let mut buffer = [0u8; 64 * 1024];
-                    loop {
-                        if cancelled.load(Ordering::Relaxed) {
-                            return Err(GameError::Cancelled);
-                        }
-                        let count = response
-                            .read(&mut buffer)
-                            .map_err(|error| GameError::NetworkFailure(error.to_string()))?;
-                        if count == 0 {
-                            break;
-                        }
-                        output.write_all(&buffer[..count])?;
-                    }
-                    output.sync_all()?;
-                    drop(output);
-                    check_sha1(&part, &spec.expected_sha1, spec.expected_size)?;
-                    commit_download_part(
-                        &part,
-                        &spec.target,
-                        &spec.expected_sha1,
-                        spec.expected_size,
-                    )?;
-                    part_to_cleanup = None;
-                    return Ok(());
-                }
-                Ok(response)
-                    if !response.status().is_server_error()
-                        && response.status().as_u16() != 429 =>
-                {
-                    return Err(GameError::NetworkFailure(format!(
-                        "HTTP {}",
-                        response.status()
-                    )));
-                }
-                Ok(_) | Err(_) => {
-                    if attempt < 2 {
-                        std::thread::sleep(Duration::from_millis(250 * (1 << attempt)));
-                    }
-                }
+            let (part, mut output) = create_unique_download_part(parent, &spec.target)?;
+            part_to_cleanup = Some(part.clone());
+            let mut buffer = [0u8; 64 * 1024];
+            loop {
+                if cancelled.load(Ordering::Relaxed) { return Err(GameError::Cancelled); }
+                let count = response.read(&mut buffer)
+                    .map_err(|error| GameError::NetworkFailure(error.to_string()))?;
+                if count == 0 { break; }
+                output.write_all(&buffer[..count])?;
             }
+            output.flush()?;
+            drop(output);
+            check_sha1(&part, &spec.expected_sha1, spec.expected_size)?;
+            commit_download_part(&part, &spec.target, &spec.expected_sha1, spec.expected_size, allowed_cache_root)?;
+            part_to_cleanup = None;
+            Ok(())
+        })();
+        if let Some(part) = part_to_cleanup { let _ = fs::remove_file(part); }
+        match attempt_result {
+            Ok(()) => return Ok(()),
+            Err(GameError::Cancelled) => return Err(GameError::Cancelled),
+            Err(error) if attempt < 2 => {
+                eprintln!("[mojang-download] retry attempt={} reason={}", attempt + 1, error);
+                std::thread::sleep(Duration::from_millis(250 * (1 << attempt)));
+            }
+            Err(error) => return Err(error),
         }
-        Err(GameError::NetworkFailure("retries exhausted".into()))
-    })();
-    if let Some(part) = part_to_cleanup {
-        let _ = fs::remove_file(part);
     }
-    operation
+    Err(GameError::NetworkFailure("retries exhausted".into()))
 }
 
 /// Extract Java major from java -version output (8: 1.8, modern: 17, 21, 25).
