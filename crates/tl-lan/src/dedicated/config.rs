@@ -80,7 +80,11 @@ pub fn load_managed_server_properties(path: &Path) -> Result<ManagedServerProper
     let port = values.get("server-port").copied().unwrap_or("25565")
         .parse::<u16>().map_err(|_| DedicatedServerError::InvalidConfiguration("server-port is invalid".into()))?;
     let network = if bind == "127.0.0.1" {
-        NetworkProfile::local_only()
+        NetworkProfile {
+            bind: std::net::Ipv4Addr::LOCALHOST,
+            port,
+            mode: NetworkMode::LocalOnly,
+        }
     } else {
         NetworkProfile::trusted_lan(
             bind.parse().map_err(|_| DedicatedServerError::InvalidConfiguration("server-ip must be IPv4".into()))?,
