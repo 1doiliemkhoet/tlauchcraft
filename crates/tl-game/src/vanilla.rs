@@ -944,12 +944,17 @@ mod tests {
                 try { $writer.Write('test-dll') } finally { $writer.Dispose() }
             } finally { $z.Dispose() }
         "#;
-        let result = Command::new("powershell.exe")
+        let mut command = Command::new("powershell.exe");
+        command
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("TLC_TEST_ZIP", path)
-            .env("TLC_TEST_ENTRY", entry_name)
-            .output()
-            .unwrap();
+            .env("TLC_TEST_ENTRY", entry_name);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let result = command.output().unwrap();
         assert!(
             result.status.success(),
             "test ZIP setup failed: {}",
@@ -1027,7 +1032,8 @@ mod tests {
         fs::write(&script, include_str!("native_extract.ps1")).unwrap();
         let manifest = root.join("archives.json");
         fs::write(&manifest, manifest_json).unwrap();
-        let output = Command::new("powershell.exe")
+        let mut command = Command::new("powershell.exe");
+        command
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -1039,9 +1045,10 @@ mod tests {
             .arg("-Destination")
             .arg(destination)
             .arg("-ArchiveListPath")
-            .arg(manifest)
-            .output()
-            .unwrap();
+            .arg(manifest);
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let output = command.output().unwrap();
         assert!(
             !output.status.success(),
             "malformed archive manifest unexpectedly accepted"
