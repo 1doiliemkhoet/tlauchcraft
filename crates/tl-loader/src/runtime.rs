@@ -1769,17 +1769,17 @@ mod tests {
         fs::create_dir_all(&output_target).unwrap();
         fs::create_dir(&output_cache).unwrap();
         let output_link = output_cache.join("generated");
-        let status = std::process::Command::new("cmd.exe")
-            .args([
-                "/C",
-                "mklink",
-                "/J",
-                output_link.to_str().unwrap(),
-                output_target.to_str().unwrap(),
-            ]);
+        let mut output_link_command = std::process::Command::new("cmd.exe");
+        output_link_command.args([
+            "/C",
+            "mklink",
+            "/J",
+            output_link.to_str().unwrap(),
+            output_target.to_str().unwrap(),
+        ]);
         use std::os::windows::process::CommandExt;
-        junction_command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        let status = junction_command.status().unwrap();
+        output_link_command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let status = output_link_command.status().unwrap();
         assert!(status.success());
         let output_request = cache_test_request(&output_cache, &pins);
         assert!(restore_verified_processor_execution_from_cache_with_pins(
