@@ -267,7 +267,7 @@ pub fn build_forge_1201_plan(
     }
     let mut args = build_argfile_args(&pack_root, &win_args)?;
     args.push("--universe".into());
-    args.push(universe_root.to_string_lossy().into_owned());\n    args.push("--universe".into());\n    args.push(universe_root.to_string_lossy().into_owned());
+    args.push(universe_root.to_string_lossy().into_owned());
     let mods = count_files(&pack_root.join("mods"))?;
     let configs = count_files(&pack_root.join("config"))?;
     Ok(ForgeLaunchPlan {
