@@ -1732,12 +1732,12 @@ mod tests {
         fs::create_dir_all(target.join("generated")).unwrap();
         let mut junction_command = std::process::Command::new("cmd.exe");
         junction_command.args([
-                "/C",
-                "mklink",
-                "/J",
-                junction.to_str().unwrap(),
-                target.to_str().unwrap(),
-            ]);
+            "/C",
+            "mklink",
+            "/J",
+            junction.to_str().unwrap(),
+            target.to_str().unwrap(),
+        ]);
         use std::os::windows::process::CommandExt;
         junction_command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let status = junction_command.status().unwrap();
