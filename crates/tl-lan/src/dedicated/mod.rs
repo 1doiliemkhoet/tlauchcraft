@@ -12,7 +12,7 @@ pub mod process;
 pub mod restore;
 mod safe_fs;
 
-pub use config::{update_server_properties, ManagedServerProperties};
+pub use config::{load_managed_server_properties, update_server_properties, ManagedServerProperties};
 pub use error::{DedicatedServerError, Result};
 pub use forge::{build_forge_1201_plan, ForgeLaunchPlan};
 pub use import::{import_server_pack, import_server_pack_with_progress, ImportProgress};
