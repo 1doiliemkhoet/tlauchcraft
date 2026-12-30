@@ -287,6 +287,38 @@ mod tests {
         assert_eq!(fs::read_dir(&backup).unwrap().count(), 1);
     }
     #[test]
+    fn seeds_missing_server_properties_with_exact_managed_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("server.properties");
+        let backup = tmp.path().join("backups");
+        update_server_properties(&path, &ManagedServerProperties::default(), &backup).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        for expected in [
+            "server-ip=127.0.0.1",
+            "server-port=25565",
+            "online-mode=false",
+            "level-name=world",
+        ] {
+            assert!(text.lines().any(|line| line == expected), "missing {expected}");
+        }
+        assert_eq!(fs::read_dir(&backup).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn loads_existing_trusted_lan_profile_for_start_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("server.properties");
+        fs::write(&path, "server-ip=192.168.1.10\nserver-port=25570\nonline-mode=true\nview-distance=10\nsimulation-distance=6\n").unwrap();
+        let managed = load_managed_server_properties(&path).unwrap();
+        assert_eq!(managed.bind, "192.168.1.10");
+        assert_eq!(managed.port, 25570);
+        assert_eq!(managed.network_mode, NetworkMode::TrustedLan { bind: "192.168.1.10".parse().unwrap() });
+        assert!(managed.online_mode);
+        assert_eq!(managed.view_distance, 10);
+        assert_eq!(managed.simulation_distance, 6);
+    }
+
+    #[test]
     fn trusted_lan_requires_explicit_opt_in() {
         let tmp = tempfile::tempdir().unwrap();
         let profile = NetworkProfile::trusted_lan("192.168.1.10".parse().unwrap(), 25565).unwrap();
