@@ -702,6 +702,14 @@ mod tests {
                 eprintln!("java.lang.OutOfMemoryError: Java heap space");
                 std::process::exit(9);
             }
+            "slow" => {
+                thread::sleep(Duration::from_millis(250));
+                println!("[Server thread/INFO]: Done (1.234s)! For help, type \"help\"");
+                let stdin = std::io::stdin();
+                for line in stdin.lock().lines().map_while(|line| line.ok()) {
+                    if line.trim() == "stop" { break; }
+                }
+            }
             "hang" => {
                 println!("[Server thread/INFO]: Done (1.234s)! For help, type \"help\"");
                 loop {
@@ -756,6 +764,42 @@ mod tests {
             Err(ProcessError::AlreadyRunning)
         ));
         manager.stop(Duration::from_secs(3)).unwrap();
+        assert_eq!(manager.state(), ProcessState::Stopped);
+    }
+
+    #[test]
+    fn nonblocking_start_and_shared_stop_drain_lifecycle_events() {
+        let (exe, args) = stub_command("slow");
+        let manager = DedicatedServerManager::new();
+        manager
+            .start_nonblocking(
+                &exe,
+                &args,
+                Path::new(env!("CARGO_MANIFEST_DIR")),
+                ProcessOptions {
+                    ready_timeout: Duration::from_secs(5),
+                    stop_timeout: Duration::from_secs(3),
+                    environment: vec![("TL_DEDICATED_STUB_MODE".into(), "slow".into())],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let started = manager.drain_events(8);
+        assert!(started.iter().any(|event| matches!(
+            event,
+            ServerEvent::StateChanged { to: ProcessState::Starting, .. }
+        )));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while manager.state() != ProcessState::Running && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(manager.state(), ProcessState::Running);
+        manager.stop_gracefully_shared().unwrap();
+        let stopped = manager.drain_events(16);
+        assert!(stopped.iter().any(|event| matches!(
+            event,
+            ServerEvent::StateChanged { to: ProcessState::Stopping, .. }
+        )));
         assert_eq!(manager.state(), ProcessState::Stopped);
     }
 
