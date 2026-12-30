@@ -63,6 +63,13 @@ pub(crate) fn is_server_ready(line: &str) -> bool {
 
 pub(crate) fn is_out_of_memory(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
+    // Player chat is user-controlled output, never a JVM failure signal.
+    if lower.contains("[server thread/info]: <")
+        || lower.contains("[server thread/warn]: <")
+        || lower.contains("[server thread/chat]: <")
+    {
+        return false;
+    }
     lower.contains("outofmemoryerror")
         || lower.contains("java heap space")
         || lower.contains("gc overhead limit exceeded")
