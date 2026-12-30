@@ -658,7 +658,7 @@ fn validate_local_mod_metadata(path: &Path) -> Result<u64, String> {
 }
 
 /// Hash source bytes; do not accept link/reparse-point mod inputs.
-fn observed_hashes(path: &Path) -> Result<(u64, String, String), String> {
+fn observed_hashes_cancelled(path: &Path, cancelled: &AtomicBool) -> Result<(u64, String, String), String> {
     no_symlink_ancestors(path)?;
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MAX_MOD_BYTES {
@@ -673,6 +673,7 @@ fn observed_hashes(path: &Path) -> Result<(u64, String, String), String> {
     let mut seen = 0u64;
     let mut buf = [0u8; 65536];
     loop {
+        if cancelled.load(Ordering::Relaxed) { return Err("Local import cancelled".into()); }
         let n = input.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 {
             break;
@@ -778,6 +779,10 @@ fn copy_verified_local_mod(
     result
 }
 
+fn observed_hashes(path: &Path) -> Result<(u64, String, String), String> {
+    observed_hashes_cancelled(path, &AtomicBool::new(false))
+}
+
 fn expected_to_owned(expected: (u64, &str, &str)) -> (u64, String, String) {
     (
         expected.0,
@@ -870,7 +875,7 @@ where
         .collect()
 }
 
-fn observed_sha1_regular_file(path: &Path) -> Result<(u64, String), String> {
+fn observed_sha1_regular_file_cancelled(path: &Path, cancelled: &AtomicBool) -> Result<(u64, String), String> {
     no_symlink_ancestors(path)?;
     let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
     if !metadata.file_type().is_file() {
@@ -884,6 +889,7 @@ fn observed_sha1_regular_file(path: &Path) -> Result<(u64, String), String> {
     let mut total = 0u64;
     let mut buffer = [0u8; 64 * 1024];
     loop {
+        if cancelled.load(Ordering::Relaxed) { return Err("Local import cancelled".into()); }
         let count = input.read(&mut buffer).map_err(|error| error.to_string())?;
         if count == 0 {
             break;
@@ -900,6 +906,10 @@ fn observed_sha1_regular_file(path: &Path) -> Result<(u64, String), String> {
         return Err("Mojang asset object changed size while hashing".into());
     }
     Ok((total, format!("{:x}", digest.finalize())))
+}
+
+fn observed_sha1_regular_file(path: &Path) -> Result<(u64, String), String> {
+    observed_sha1_regular_file_cancelled(path, &AtomicBool::new(false))
 }
 
 fn mojang_asset_hash_name(name: &str, prefix: &str) -> bool {
@@ -1029,7 +1039,7 @@ fn import_one_curseforge_mojang_object(
                     target.display()
                 ));
             }
-            if observed_sha1_regular_file(target)?.1 == expected_sha1 {
+            if observed_sha1_regular_file_cancelled(target, cancelled)?.1 == expected_sha1 {
                 return Ok(false);
             }
         }
@@ -1263,7 +1273,7 @@ pub fn stage_installed_curseforge(
         .collect::<Vec<_>>();
     let observed =
         bounded_local_import_map(&mod_sources, LOCAL_IMPORT_WORKERS, cancelled, |source| {
-            observed_hashes(source)
+            observed_hashes_cancelled(source, cancelled)
         })?;
     let mut preview = Vec::with_capacity(names.len());
     let mut total = 0u64;
