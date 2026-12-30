@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { BackendUnavailable, EMPTY_CAPABILITIES, negotiate, operations, requireFeature, safeArchive, safePercent, subscribeProgress, EVENT_NAMES } from './backend';
+import { BackendUnavailable, EMPTY_CAPABILITIES, dedicatedServer, negotiate, operations, requireFeature, safeArchive, safePercent, subscribeProgress, EVENT_NAMES } from './backend';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
@@ -304,5 +304,19 @@ describe('trusted LAN skin Tauri IPC', () => {
   it('fails closed when LAN capability is absent', async () => {
     await expect(operations.stopLanSkinSession(EMPTY_CAPABILITIES)).rejects.toThrow(BackendUnavailable);
     expect(mockedInvoke).not.toHaveBeenCalled();
+  });
+});
+
+describe('dedicated server network & config IPC', () => {
+  it('loads managed server config and discovers host LAN/Radmin IPv4 addresses', async () => {
+    const cfg = { bind: '0.0.0.0', port: 25565, trusted_lan: true, view_distance: 8, simulation_distance: 5, online_mode: false };
+    mockedInvoke.mockResolvedValueOnce(cfg);
+    await expect(dedicatedServer.config('srv-01')).resolves.toEqual(cfg);
+    expect(mockedInvoke).toHaveBeenCalledWith('server_get_config', { serverId: 'srv-01' });
+
+    const ips = [{ ip: '26.10.20.30', kind: 'radmin_vpn', label: 'Radmin VPN (26.x.x.x)' }];
+    mockedInvoke.mockResolvedValueOnce(ips);
+    await expect(dedicatedServer.hostIpv4()).resolves.toEqual(ips);
+    expect(mockedInvoke).toHaveBeenCalledWith('server_list_host_ipv4');
   });
 });
