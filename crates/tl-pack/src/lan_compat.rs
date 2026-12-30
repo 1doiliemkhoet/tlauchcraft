@@ -18,7 +18,7 @@ const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_METADATA: u64 = 1024 * 1024;
 
 pub fn supports(minecraft: &str, loader: &str, version: &str) -> bool {
-    minecraft == "1.20.1" && loader == "forge" && version == "47.4.0"
+    minecraft == "1.20.1" && loader == "forge" && matches!(version, "47.4.0" | "47.4.10")
 }
 
 pub fn possible_conflict(filename: &str) -> bool {
