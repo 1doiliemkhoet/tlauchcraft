@@ -262,7 +262,11 @@ impl DedicatedServerManager {
         let stderr = process.stderr.take();
         let child = Arc::new(Mutex::new(process));
         {
-            let mut inner = self.shared.0.lock().map_err(|_| ProcessError::Io("process state lock poisoned".into()))?;
+            let mut inner = self
+                .shared
+                .0
+                .lock()
+                .map_err(|_| ProcessError::Io("process state lock poisoned".into()))?;
             inner.child = Some(child.clone());
             inner.stdin = stdin;
         }
@@ -707,7 +711,9 @@ mod tests {
                 println!("[Server thread/INFO]: Done (1.234s)! For help, type \"help\"");
                 let stdin = std::io::stdin();
                 for line in stdin.lock().lines().map_while(|line| line.ok()) {
-                    if line.trim() == "stop" { break; }
+                    if line.trim() == "stop" {
+                        break;
+                    }
                 }
             }
             "hang" => {
@@ -787,7 +793,10 @@ mod tests {
         let started = manager.drain_events(8);
         assert!(started.iter().any(|event| matches!(
             event,
-            ServerEvent::StateChanged { to: ProcessState::Starting, .. }
+            ServerEvent::StateChanged {
+                to: ProcessState::Starting,
+                ..
+            }
         )));
         let deadline = Instant::now() + Duration::from_secs(5);
         while manager.state() != ProcessState::Running && Instant::now() < deadline {
@@ -798,7 +807,10 @@ mod tests {
         let stopped = manager.drain_events(16);
         assert!(stopped.iter().any(|event| matches!(
             event,
-            ServerEvent::StateChanged { to: ProcessState::Stopping, .. }
+            ServerEvent::StateChanged {
+                to: ProcessState::Stopping,
+                ..
+            }
         )));
         assert_eq!(manager.state(), ProcessState::Stopped);
     }
