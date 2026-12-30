@@ -718,6 +718,15 @@ fn copy_verified_local_mod(
     target: &Path,
     expected: (u64, &str, &str),
     cancelled: &AtomicBool,
+) -> Result<(), String> {
+    copy_verified_local_mod_with_stop(source, target, expected, cancelled, &AtomicBool::new(false))
+}
+
+fn copy_verified_local_mod_with_stop(
+    source: &Path,
+    target: &Path,
+    expected: (u64, &str, &str),
+    cancelled: &AtomicBool,
     stop: &AtomicBool,
 ) -> Result<(), String> {
     no_symlink_ancestors(source)?;
@@ -1397,7 +1406,7 @@ pub fn stage_installed_curseforge(
             let target = target_mods.join(name);
             no_symlink_ancestors(&target)?;
             let source = installed_profile.join("mods").join(name);
-            copy_verified_local_mod(
+            copy_verified_local_mod_with_stop(
                 &source,
                 &target,
                 (*bytes, local_sha1, observed_sha256),
