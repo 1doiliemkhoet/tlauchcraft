@@ -76,9 +76,17 @@ pub fn load_managed_server_properties(path: &Path) -> Result<ManagedServerProper
             values.insert(key.trim(), value.trim());
         }
     }
-    let bind = values.get("server-ip").copied().filter(|v| !v.is_empty()).unwrap_or("127.0.0.1");
-    let port = values.get("server-port").copied().unwrap_or("25565")
-        .parse::<u16>().map_err(|_| DedicatedServerError::InvalidConfiguration("server-port is invalid".into()))?;
+    let bind = values
+        .get("server-ip")
+        .copied()
+        .filter(|v| !v.is_empty())
+        .unwrap_or("127.0.0.1");
+    let port = values
+        .get("server-port")
+        .copied()
+        .unwrap_or("25565")
+        .parse::<u16>()
+        .map_err(|_| DedicatedServerError::InvalidConfiguration("server-port is invalid".into()))?;
     let network = if bind == "127.0.0.1" {
         NetworkProfile {
             bind: std::net::Ipv4Addr::LOCALHOST,
@@ -87,18 +95,32 @@ pub fn load_managed_server_properties(path: &Path) -> Result<ManagedServerProper
         }
     } else {
         NetworkProfile::trusted_lan(
-            bind.parse().map_err(|_| DedicatedServerError::InvalidConfiguration("server-ip must be IPv4".into()))?,
+            bind.parse().map_err(|_| {
+                DedicatedServerError::InvalidConfiguration("server-ip must be IPv4".into())
+            })?,
             port,
         )?
     };
     let parse_bool = |key: &str, default: bool| -> Result<bool> {
-        values.get(key).copied().map(str::parse::<bool>).transpose()
-            .map_err(|_| DedicatedServerError::InvalidConfiguration(format!("{key} must be true or false")))
+        values
+            .get(key)
+            .copied()
+            .map(str::parse::<bool>)
+            .transpose()
+            .map_err(|_| {
+                DedicatedServerError::InvalidConfiguration(format!("{key} must be true or false"))
+            })
             .map(|value| value.unwrap_or(default))
     };
     let parse_u8 = |key: &str, default: u8| -> Result<u8> {
-        values.get(key).copied().map(str::parse::<u8>).transpose()
-            .map_err(|_| DedicatedServerError::InvalidConfiguration(format!("{key} must be an integer")))
+        values
+            .get(key)
+            .copied()
+            .map(str::parse::<u8>)
+            .transpose()
+            .map_err(|_| {
+                DedicatedServerError::InvalidConfiguration(format!("{key} must be an integer"))
+            })
             .map(|value| value.unwrap_or(default))
     };
     let mut managed = ManagedServerProperties::from_network(&network)?;
@@ -303,7 +325,10 @@ mod tests {
             "online-mode=false",
             "level-name=world",
         ] {
-            assert!(text.lines().any(|line| line == expected), "missing {expected}");
+            assert!(
+                text.lines().any(|line| line == expected),
+                "missing {expected}"
+            );
         }
         assert_eq!(fs::read_dir(&backup).unwrap().count(), 0);
     }
@@ -316,7 +341,12 @@ mod tests {
         let managed = load_managed_server_properties(&path).unwrap();
         assert_eq!(managed.bind, "192.168.1.10");
         assert_eq!(managed.port, 25570);
-        assert_eq!(managed.network_mode, NetworkMode::TrustedLan { bind: "192.168.1.10".parse().unwrap() });
+        assert_eq!(
+            managed.network_mode,
+            NetworkMode::TrustedLan {
+                bind: "192.168.1.10".parse().unwrap()
+            }
+        );
         assert!(managed.online_mode);
         assert_eq!(managed.view_distance, 10);
         assert_eq!(managed.simulation_distance, 6);
