@@ -199,6 +199,93 @@ impl DedicatedServerManager {
         operation()
     }
 
+    /// Starts the child and supervisor without waiting for the server-ready log line.
+    /// The manager remains in Starting until the supervisor observes readiness.
+    pub fn start_nonblocking(
+        &self,
+        executable: &Path,
+        args: &[String],
+        working_directory: &Path,
+        options: ProcessOptions,
+    ) -> Result<(), ProcessError> {
+        if options.auto_restart {
+            return Err(ProcessError::AutoRestartUnsupported);
+        }
+        {
+            let mut inner = self.shared.0.lock().map_err(|_| ProcessError::Io("process state lock poisoned".into()))?;
+            if inner.state != ProcessState::Stopped {
+                return Err(ProcessError::AlreadyRunning);
+            }
+            transition(&mut inner, ProcessState::Starting, &self.events_tx)?;
+            inner.auto_restart = false;
+            inner.stop_timeout = options.stop_timeout;
+            inner.forced_stop = false;
+        }
+
+        let mut command = Command::new(executable);
+        command.envs(options.environment.iter().cloned())
+            .args(args)
+            .current_dir(working_directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(combined_creation_flags(0));
+        }
+        let mut process = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let mut inner = self.shared.0.lock().map_err(|_| ProcessError::Io("process state lock poisoned".into()))?;
+                let _ = transition(&mut inner, ProcessState::Stopped, &self.events_tx);
+                self.shared.1.notify_all();
+                return Err(ProcessError::Spawn(error.to_string()));
+            }
+        };
+        let stdin = process.stdin.take();
+        let stdout = process.stdout.take();
+        let stderr = process.stderr.take();
+        let child = Arc::new(Mutex::new(process));
+        {
+            let mut inner = self.shared.0.lock().map_err(|_| ProcessError::Io("process state lock poisoned".into()))?;
+            inner.child = Some(child.clone());
+            inner.stdin = stdin;
+        }
+        let (line_tx, line_rx) = mpsc::channel::<(OutputStream, String)>();
+        if let Some(stdout) = stdout { spawn_reader(stdout, OutputStream::Stdout, line_tx.clone()); }
+        if let Some(stderr) = stderr { spawn_reader(stderr, OutputStream::Stderr, line_tx.clone()); }
+        drop(line_tx);
+        let shared = self.shared.clone();
+        let event_tx = self.events_tx.clone();
+        if let Err(error) = thread::Builder::new()
+            .name("tl-dedicated-server-supervisor".into())
+            .spawn(move || supervise(shared, child.clone(), line_rx, event_tx))
+        {
+            if let Ok(mut child) = child.lock() { let _ = child.kill(); }
+            if let Ok(mut inner) = self.shared.0.lock() {
+                inner.stdin = None;
+                inner.child = None;
+                let _ = transition(&mut inner, ProcessState::Stopped, &self.events_tx);
+                self.shared.1.notify_all();
+            }
+            return Err(ProcessError::Spawn(error.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn stop_gracefully_shared(&self) -> Result<(), ProcessError> {
+        self.stop_gracefully()
+    }
+
+    pub fn send_command_shared(&self, command: &str) -> Result<(), ProcessError> {
+        self.send_command(command)
+    }
+
+    pub fn acknowledge_crash_as_stopped_shared(&self) -> Result<(), ProcessError> {
+        self.acknowledge_crash_as_stopped()
+    }
+
     pub fn start(
         &mut self,
         executable: &Path,
@@ -293,7 +380,7 @@ impl DedicatedServerManager {
 
     /// Sends one validated console command while the supervised process is Running.
     /// The stop command is intentionally reserved for stop_gracefully.
-    pub fn send_command(&mut self, command: &str) -> Result<(), ProcessError> {
+    pub fn send_command(&self, command: &str) -> Result<(), ProcessError> {
         validate_console_command(command)?;
         let mut inner = self
             .shared
@@ -312,7 +399,7 @@ impl DedicatedServerManager {
     }
 
     /// Sends `stop\n`; default timeout is 120 seconds, then the process is force-killed.
-    pub fn stop_gracefully(&mut self) -> Result<(), ProcessError> {
+    pub fn stop_gracefully(&self) -> Result<(), ProcessError> {
         let timeout = self
             .shared
             .0
@@ -322,7 +409,7 @@ impl DedicatedServerManager {
         self.stop(timeout)
     }
 
-    pub fn stop(&mut self, timeout: Duration) -> Result<(), ProcessError> {
+    pub fn stop(&self, timeout: Duration) -> Result<(), ProcessError> {
         let child = {
             let mut inner = self.shared.0.lock().expect("process state poisoned");
             match inner.state {
@@ -381,7 +468,7 @@ impl DedicatedServerManager {
         }
     }
 
-    pub fn acknowledge_crash_as_stopped(&mut self) -> Result<(), ProcessError> {
+    pub fn acknowledge_crash_as_stopped(&self) -> Result<(), ProcessError> {
         let mut inner = self.shared.0.lock().expect("process state poisoned");
         if !matches!(
             inner.state,
