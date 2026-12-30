@@ -258,9 +258,10 @@ impl DedicatedServerManager {
         drop(line_tx);
         let shared = self.shared.clone();
         let event_tx = self.events_tx.clone();
+        let supervisor_child = child.clone();
         if let Err(error) = thread::Builder::new()
             .name("tl-dedicated-server-supervisor".into())
-            .spawn(move || supervise(shared, child.clone(), line_rx, event_tx))
+            .spawn(move || supervise(shared, supervisor_child, line_rx, event_tx))
         {
             if let Ok(mut child) = child.lock() { let _ = child.kill(); }
             if let Ok(mut inner) = self.shared.0.lock() {
@@ -634,6 +635,25 @@ mod tests {
     use std::{env, path::PathBuf};
 
     const STUB: &str = "dedicated::process::tests::process_stub_entrypoint";
+
+    #[test]
+    fn validates_all_stop_command_forms() {
+        for command in [
+            "minecraft:stop",
+            "/minecraft:stop",
+            "/ stop",
+            "stop now",
+            "execute as @a run stop",
+            "execute as @a run minecraft:stop",
+        ] {
+            assert!(matches!(
+                validate_console_command(command),
+                Err(ProcessError::StopCommandRequiresGracefulStop)
+            ), "{command}");
+        }
+        assert!(validate_console_command("say stop").is_ok());
+        assert!(validate_console_command("list").is_ok());
+    }
 
     #[cfg(windows)]
     #[test]
