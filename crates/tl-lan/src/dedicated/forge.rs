@@ -6,6 +6,9 @@ use super::{
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,8 +112,83 @@ fn find_forge_args(root: &Path) -> Result<(PathBuf, String)> {
     Ok(matches.remove(0))
 }
 
+fn find_forge_installer(root: &Path) -> Result<Option<PathBuf>> {
+    let mut matches = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let metadata = fs::symlink_metadata(entry.path())?;
+        if metadata_is_link_or_reparse(&metadata) || !metadata.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with("forge-") && name.ends_with("-installer.jar") {
+            let canonical = fs::canonicalize(entry.path())?;
+            if !canonical.starts_with(root) {
+                return Err(DedicatedServerError::InvalidServerPack(
+                    "Forge installer escaped server pack".into(),
+                ));
+            }
+            matches.push(canonical);
+        }
+    }
+    if matches.len() > 1 {
+        return Err(DedicatedServerError::ForgeLauncherNotFound(
+            "multiple Forge installer JARs found in server-pack root".into(),
+        ));
+    }
+    Ok(matches.pop())
+}
+
+fn has_forge_installer(root: &Path) -> bool {
+    find_forge_installer(root).ok().flatten().is_some()
+}
+
+fn run_forge_installer(java: &Path, installer: &Path, working_directory: &Path) -> Result<()> {
+    let file_name = installer.file_name().ok_or_else(|| {
+        DedicatedServerError::InvalidServerPack("Forge installer has no file name".into())
+    })?;
+    let mut command = Command::new(java);
+    command
+        .arg("-jar")
+        .arg(file_name)
+        .arg("--installServer")
+        .current_dir(working_directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command.spawn().map_err(|error| {
+        DedicatedServerError::ForgeLauncherNotFound(format!(
+            "cannot run Forge installer: {error}"
+        ))
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                return Err(DedicatedServerError::ForgeLauncherNotFound(format!(
+                    "Forge installer exited with status {status}"
+                )));
+            }
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(DedicatedServerError::ForgeLauncherNotFound(
+                "Forge installer timed out after 300 seconds".into(),
+            ));
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
 fn has_forge_layout(root: &Path) -> bool {
-    root.join("user_jvm_args.txt").is_file() && find_forge_args(root).is_ok()
+    (root.join("user_jvm_args.txt").is_file() && find_forge_args(root).is_ok())\n        || has_forge_installer(root)
 }
 
 fn discover_pack_root(root: &Path) -> Result<PathBuf> {
@@ -164,10 +242,20 @@ pub fn build_forge_1201_plan(
     }
     verify_tree_has_no_links(&root)?;
     let pack_root = discover_pack_root(&root)?;
+    let java = discover_java17(java_override)?;
+    if find_forge_args(&pack_root).is_err() {
+        let installer = find_forge_installer(&pack_root)?.ok_or_else(|| {
+            DedicatedServerError::ForgeLauncherNotFound(
+                "missing Forge win_args.txt and forge-*-installer.jar".into(),
+            )
+        })?;
+        run_forge_installer(&java.executable, &installer, &pack_root)?;
+        verify_tree_has_no_links(&root)?;
+    }
     let user_args = pack_root.join("user_jvm_args.txt");
     if path_is_link_or_reparse(&user_args)? || !user_args.is_file() {
         return Err(DedicatedServerError::ForgeLauncherNotFound(
-            "missing user_jvm_args.txt".into(),
+            "missing user_jvm_args.txt after Forge preparation".into(),
         ));
     }
     let (win_args, forge_version) = find_forge_args(&pack_root)?;
@@ -176,7 +264,7 @@ pub fn build_forge_1201_plan(
             "win_args.txt is missing or unsafe".into(),
         ));
     }
-    let args = build_argfile_args(&pack_root, &win_args)?;
+    let mut args = build_argfile_args(&pack_root, &win_args)?;\n    args.push("--universe".into());\n    args.push(universe_root.to_string_lossy().into_owned());
     let mods = count_files(&pack_root.join("mods"))?;
     let configs = count_files(&pack_root.join("config"))?;
     let java = discover_java17(java_override)?;
@@ -219,7 +307,7 @@ mod tests {
     #[test]
     fn missing_forge_layout_has_stable_error_code() {
         let tmp = tempfile::tempdir().unwrap();
-        let error = build_forge_1201_plan(tmp.path(), None).unwrap_err();
+        let error = build_forge_1201_plan(tmp.path(), tmp.path(), None).unwrap_err();
         assert_eq!(error.code(), "FORGE_LAUNCHER_NOT_FOUND");
     }
 }
