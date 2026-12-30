@@ -12,7 +12,7 @@ use sha2::Sha256;
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -519,7 +519,7 @@ pub fn snapshot_installed_folder_with_addons<F: FnMut(&'static str, usize, usize
         .open(private_snapshot)
         .map_err(|e| format!("Private source snapshot failed: {e}"))?;
     let result = (|| -> Result<(), String> {
-        let mut writer = ZipWriter::new(output);
+        let mut writer = ZipWriter::new(BufWriter::with_capacity(128 * 1024, output));
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         writer
             .start_file("manifest.json", opts)
@@ -569,8 +569,9 @@ pub fn snapshot_installed_folder_with_addons<F: FnMut(&'static str, usize, usize
             }
         }
         progress("local_import.copying_assets", total_assets, total_assets);
-        let output = writer.finish().map_err(|e| e.to_string())?;
-        output.sync_all().map_err(|e| e.to_string())?;
+        let mut output = writer.finish().map_err(|e| e.to_string())?;
+        output.flush().map_err(|e| e.to_string())?;
+        output.get_ref().sync_all().map_err(|e| e.to_string())?;
         Ok(())
     })();
     if let Err(error) = result {
@@ -746,7 +747,6 @@ fn copy_verified_local_mod(
                 .map_err(|e| e.to_string())?;
         }
         output.flush().map_err(|e| e.to_string())?;
-        output.sync_all().map_err(|e| e.to_string())?;
         let copied_hashes = (
             copied,
             format!("{:x}", sha1.finalize()),
@@ -786,7 +786,7 @@ fn expected_to_owned(expected: (u64, &str, &str)) -> (u64, String, String) {
     )
 }
 
-const LOCAL_IMPORT_WORKERS: usize = 24;
+const LOCAL_IMPORT_WORKERS: usize = std::thread::available_parallelism().map(|n| n.get().clamp(4, 8)).unwrap_or(6);
 const MAX_LOCAL_MOJANG_OBJECTS: usize = 100_000;
 static LOCAL_OBJECT_PART_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -945,34 +945,33 @@ fn collect_curseforge_mojang_objects(
         let prefix_path = prefix_entry.path();
         let prefix_metadata =
             fs::symlink_metadata(&prefix_path).map_err(|error| error.to_string())?;
-        if prefix_metadata.file_type().is_symlink()
-            || is_import_reparse_point(&prefix_metadata)
-            || !prefix_metadata.file_type().is_dir()
-        {
-            return Err(format!(
-                "Unsafe CurseForge Mojang object prefix entry: {}",
-                prefix_path.display()
-            ));
+        if prefix_metadata.file_type().is_symlink() || is_import_reparse_point(&prefix_metadata) {
+            eprintln!("[curseforge-import] skipping linked object prefix: {}", prefix_path.display());
+            continue;
+        }
+        if !prefix_metadata.file_type().is_dir() {
+            eprintln!("[curseforge-import] skipping non-directory entry: {}", prefix_path.display());
+            continue;
         }
         let prefix = prefix_entry
             .file_name()
             .into_string()
             .map_err(|_| "Invalid CurseForge Mojang object prefix name")?;
         if prefix.len() != 2 || !prefix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(format!("Invalid Mojang object prefix directory: {prefix}"));
+            eprintln!("[curseforge-import] skipping invalid object prefix: {prefix}");
+            continue;
         }
         for object_entry in fs::read_dir(&prefix_path).map_err(|error| error.to_string())? {
             let object_entry = object_entry.map_err(|error| error.to_string())?;
             let source = object_entry.path();
             let metadata = fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
-            if metadata.file_type().is_symlink()
-                || is_import_reparse_point(&metadata)
-                || !metadata.file_type().is_file()
-            {
-                return Err(format!(
-                    "Unsafe CurseForge Mojang object entry: {}",
-                    source.display()
-                ));
+            if metadata.file_type().is_symlink() || is_import_reparse_point(&metadata) {
+                eprintln!("[curseforge-import] skipping linked object: {}", source.display());
+                continue;
+            }
+            if !metadata.file_type().is_file() {
+                eprintln!("[curseforge-import] skipping non-file object: {}", source.display());
+                continue;
             }
             let hash = object_entry
                 .file_name()
@@ -980,9 +979,8 @@ fn collect_curseforge_mojang_objects(
                 .map_err(|_| "Invalid CurseForge Mojang object filename")?
                 .to_ascii_lowercase();
             if !mojang_asset_hash_name(&hash, &prefix) {
-                return Err(format!(
-                    "Invalid Mojang content-addressed object name: {hash}"
-                ));
+                eprintln!("[curseforge-import] skipping invalid object name: {hash}");
+                continue;
             }
             let target = cache_objects_root.join(&hash[..2]).join(&hash);
             objects.push((source, target, hash));
@@ -1151,7 +1149,14 @@ fn reuse_local_curseforge_mojang_assets(
         LOCAL_IMPORT_WORKERS,
         cancelled,
         |(source, target, hash)| {
-            import_one_curseforge_mojang_object(source, target, hash, cancelled)
+            match import_one_curseforge_mojang_object(source, target, hash, cancelled) {
+                Ok(imported) => Ok(imported),
+                Err(error) if cancelled.load(Ordering::Relaxed) => Err(error),
+                Err(error) => {
+                    eprintln!("[curseforge-import] skipping invalid Mojang object {}: {}", source.display(), error);
+                    Ok(false)
+                }
+            }
         },
     )?;
     let imported = outcomes.iter().filter(|was_copied| **was_copied).count();
