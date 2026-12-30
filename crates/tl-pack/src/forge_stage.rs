@@ -150,10 +150,15 @@ fn copy_many_verified(
             });
         }
     });
-    if let Some(error) = first_error.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+    if let Some(error) = first_error
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
         return Err(error);
     }
-    if cancel.load(Ordering::Relaxed) { return Err("cancelled during parallel Forge stage copy".into()); }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled during parallel Forge stage copy".into());
+    }
     Ok(())
 }
 

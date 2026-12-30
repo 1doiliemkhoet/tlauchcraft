@@ -335,6 +335,12 @@ fn should_retry_maven_via_ipv4(
         && (timed_out || status == Some(reqwest::StatusCode::NOT_FOUND))
 }
 
+fn remember_ipv4_success(host: Option<&str>, status: reqwest::StatusCode, prefer_ipv4: &AtomicBool) {
+    if host == Some("maven.minecraftforge.net") && status.is_success() {
+        prefer_ipv4.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Retry a Forge Maven 404/timeout using an IPv4-bound client. This is deliberately
 /// restricted to the Forge Maven origin; other allowlisted repositories keep normal DNS.
 fn send_forge_maven_request(
@@ -365,9 +371,7 @@ fn send_forge_maven_request(
                     url
                 )
             })?;
-            if fallback.status().is_success() {
-                prefer_ipv4.store(true, Ordering::Relaxed);
-            }
+            remember_ipv4_success(host, fallback.status(), prefer_ipv4);
             Ok(fallback)
         }
         Ok(response) => Ok(response),
@@ -1353,6 +1357,25 @@ mod tests {
         assert!(second.exists());
         fs::remove_file(first).unwrap();
         fs::remove_file(second).unwrap();
+    }
+
+    #[test]
+    fn successful_forge_ipv4_fallback_is_remembered_for_the_session() {
+        let prefer_ipv4 = AtomicBool::new(false);
+        remember_ipv4_success(
+            Some("maven.minecraftforge.net"),
+            reqwest::StatusCode::OK,
+            &prefer_ipv4,
+        );
+        assert!(prefer_ipv4.load(Ordering::Relaxed));
+
+        let unrelated = AtomicBool::new(false);
+        remember_ipv4_success(
+            Some("repo.maven.apache.org"),
+            reqwest::StatusCode::OK,
+            &unrelated,
+        );
+        assert!(!unrelated.load(Ordering::Relaxed));
     }
 
     #[test]

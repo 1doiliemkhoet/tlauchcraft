@@ -694,6 +694,9 @@ pub(crate) fn install_file_with_client(
         match attempt_result {
             Ok(()) => return Ok(()),
             Err(GameError::Cancelled) => return Err(GameError::Cancelled),
+            Err(GameError::NetworkFailure(message)) if message.starts_with("HTTP ") => {
+                return Err(GameError::NetworkFailure(message));
+            }
             Err(error) if attempt < 2 => {
                 eprintln!(
                     "[mojang-download] retry attempt={} reason={}",
