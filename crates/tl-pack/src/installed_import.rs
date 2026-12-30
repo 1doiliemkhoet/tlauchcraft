@@ -1010,20 +1010,39 @@ fn collect_curseforge_mojang_objects(
     Ok(objects)
 }
 
-fn create_local_object_part(parent: &Path, hash: &str) -> Result<(PathBuf, File), String> {
+fn unique_local_object_part_path(parent: &Path, hash: &str) -> Result<PathBuf, String> {
     for _ in 0..256 {
         let sequence = LOCAL_OBJECT_PART_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let part = parent.join(format!(".{hash}.{}-{sequence}.part", std::process::id()));
-        match OpenOptions::new().write(true).create_new(true).open(&part) {
-            Ok(file) => return Ok((part, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.to_string()),
-        }
+        if !part.exists() { return Ok(part); }
     }
-    Err("Could not allocate unique Mojang asset import staging file".into())
+    Err("Could not allocate unique Mojang asset import staging path".into())
 }
 
-/// Reuse a single local Mojang object. Hash while copying, then publish by atomic rename.
+fn replace_local_cache_file(part: &Path, target: &Path) -> Result<(), String> {
+    if let Ok(metadata) = fs::symlink_metadata(target) {
+        if metadata.permissions().readonly() {
+            let mut permissions = metadata.permissions();
+            permissions.set_readonly(false);
+            fs::set_permissions(target, permissions).map_err(|e| e.to_string())?;
+        }
+    }
+    for attempt in 0..5 {
+        match fs::rename(part, target) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let transient = error.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(error.raw_os_error(), Some(5 | 32));
+                if !transient || attempt == 4 { return Err(error.to_string()); }
+                std::thread::sleep(std::time::Duration::from_millis(25 * (1 << attempt)));
+            }
+        }
+    }
+    unreachable!()
+}
+
+/// Reuse a single local Mojang object. Verify source bytes, hard-link on the same volume,
+/// and stream-copy only when the source and app cache are on different volumes. Hash while copying, then publish by atomic rename.
 /// Existing valid cache files are hits; invalid regular cache files are atomically repaired.
 fn import_one_curseforge_mojang_object(
     source: &Path,
@@ -1060,78 +1079,63 @@ fn import_one_curseforge_mojang_object(
         .ok_or("invalid Mojang cache object parent")?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     no_symlink_ancestors(parent)?;
-    let (part, mut output) = create_local_object_part(parent, expected_sha1)?;
+    if observed_sha1_regular_file_cancelled(source, cancelled)?.1 != expected_sha1 {
+        return Err(format!("CurseForge Mojang source SHA-1 mismatch: {}", source.display()));
+    }
+    let part = unique_local_object_part_path(parent, expected_sha1)?;
     let result = (|| -> Result<(), String> {
-        let mut input = File::open(source).map_err(|error| error.to_string())?;
         let source_before = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
         if !source_before.file_type().is_file() {
             return Err("CurseForge Mojang asset source changed type".into());
         }
-        let mut digest = Sha1::new();
-        let mut total = 0u64;
-        let mut buffer = [0u8; 64 * 1024];
-        loop {
-            if cancelled.load(Ordering::Relaxed) {
-                return Err("Local import cancelled".into());
-            }
-            let count = input.read(&mut buffer).map_err(|error| error.to_string())?;
-            if count == 0 {
-                break;
-            }
-            total = total
-                .checked_add(count as u64)
-                .ok_or("Mojang asset object size overflow")?;
-            if total > source_before.len() {
-                return Err("CurseForge Mojang asset source grew while copying".into());
-            }
-            digest.update(&buffer[..count]);
-            output
-                .write_all(&buffer[..count])
-                .map_err(|error| error.to_string())?;
-        }
-        output.sync_all().map_err(|error| error.to_string())?;
-        drop(output);
-        if total != source_before.len() || format!("{:x}", digest.finalize()) != expected_sha1 {
-            return Err(format!(
-                "CurseForge Mojang object failed SHA-1/size verification: {}",
-                source.display()
-            ));
-        }
-        let source_after = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
-        if !source_after.file_type().is_file() || source_after.len() != total {
-            return Err("CurseForge Mojang asset source changed during copy".into());
-        }
-        match fs::symlink_metadata(target) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink()
-                    || is_import_reparse_point(&metadata)
-                    || !metadata.file_type().is_file()
-                {
-                    return Err(format!(
-                        "Unsafe Mojang cache object destination: {}",
-                        target.display()
-                    ));
+        match fs::hard_link(source, &part) {
+            Ok(()) => {}
+            Err(error) if matches!(error.raw_os_error(), Some(17 | 18)) => {
+                let mut input = File::open(source).map_err(|e| e.to_string())?;
+                let mut output = OpenOptions::new().write(true).create_new(true).open(&part).map_err(|e| e.to_string())?;
+                let mut digest = Sha1::new();
+                let mut total = 0u64;
+                let mut buffer = [0u8; 64 * 1024];
+                loop {
+                    if cancelled.load(Ordering::Relaxed) { return Err("Local import cancelled".into()); }
+                    let count = input.read(&mut buffer).map_err(|e| e.to_string())?;
+                    if count == 0 { break; }
+                    total = total.checked_add(count as u64).ok_or("Mojang asset object size overflow")?;
+                    if total > source_before.len() { return Err("CurseForge Mojang asset source grew while copying".into()); }
+                    digest.update(&buffer[..count]);
+                    output.write_all(&buffer[..count]).map_err(|e| e.to_string())?;
                 }
-                if observed_sha1_regular_file_cancelled(target, cancelled)?.1 == expected_sha1 {
-                    fs::remove_file(&part).map_err(|error| error.to_string())?;
-                    return Ok(());
+                output.flush().map_err(|e| e.to_string())?;
+                drop(output);
+                if total != source_before.len() || format!("{:x}", digest.finalize()) != expected_sha1 {
+                    return Err(format!("CurseForge Mojang object failed SHA-1/size verification: {}", source.display()));
                 }
-                // This is an application-owned cache entry; replace the corrupt object atomically.
-                fs::rename(&part, target).map_err(|error| error.to_string())?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::rename(&part, target).map_err(|error| error.to_string())?;
             }
             Err(error) => return Err(error.to_string()),
         }
-        if observed_sha1_regular_file(target)?.1 != expected_sha1 {
-            return Err("Mojang cache object failed post-publish SHA-1 verification".into());
+        let source_after = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
+        if !source_after.file_type().is_file() || source_after.len() != source_before.len() {
+            return Err("CurseForge Mojang asset source changed during import".into());
+        }
+        match fs::symlink_metadata(target) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || is_import_reparse_point(&metadata) || !metadata.file_type().is_file() {
+                    return Err(format!("Unsafe Mojang cache object destination: {}", target.display()));
+                }
+                if observed_sha1_regular_file_cancelled(target, cancelled)?.1 == expected_sha1 {
+                    fs::remove_file(&part).map_err(|e| e.to_string())?;
+                    return Ok(());
+                }
+                replace_local_cache_file(&part, target)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::rename(&part, target).map_err(|e| e.to_string())?;
+            }
+            Err(error) => return Err(error.to_string()),
         }
         Ok(())
     })();
-    if part.exists() {
-        let _ = fs::remove_file(&part);
-    }
+    if part.exists() { let _ = fs::remove_file(&part); }
     result.map(|()| true)
 }
 
