@@ -1257,7 +1257,7 @@ fn reuse_local_curseforge_mojang_assets(
         objects.len(),
         imported,
         objects.len().saturating_sub(imported),
-        LOCAL_IMPORT_WORKERS
+        local_import_workers()
     );
     Ok((objects.len(), imported))
 }
@@ -1354,7 +1354,7 @@ pub fn stage_installed_curseforge(
         .map(|(_, _, _, name)| installed_profile.join("mods").join(name))
         .collect::<Vec<_>>();
     let observed =
-        bounded_local_import_map(&mod_sources, LOCAL_IMPORT_WORKERS, cancelled, |source| {
+        bounded_local_import_map(&mod_sources, local_import_workers(), cancelled, |source| {
             observed_hashes_cancelled(source, cancelled)
         })?;
     let mut preview = Vec::with_capacity(names.len());
@@ -1389,7 +1389,7 @@ pub fn stage_installed_curseforge(
     }
     let copied = bounded_local_import_map(
         &preview,
-        LOCAL_IMPORT_WORKERS,
+        local_import_workers(),
         cancelled,
         |(project_id, file_id, required, name, bytes, local_sha1, observed_sha256)| {
             let target = target_mods.join(name);
