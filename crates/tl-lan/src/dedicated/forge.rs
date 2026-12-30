@@ -5,6 +5,7 @@ use super::{
 };
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -122,6 +123,11 @@ fn find_forge_installer(root: &Path) -> Result<Option<PathBuf>> {
         }
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
         if name.starts_with("forge-") && name.ends_with("-installer.jar") {
+            let mut signature = [0u8; 4];
+            let mut file = fs::File::open(entry.path())?;
+            if file.read_exact(&mut signature).is_err() || signature != [0x50, 0x4b, 0x03, 0x04] {
+                continue;
+            }
             let canonical = fs::canonicalize(entry.path())?;
             if !canonical.starts_with(root) {
                 return Err(DedicatedServerError::InvalidServerPack(
@@ -213,7 +219,7 @@ fn discover_pack_root(root: &Path) -> Result<PathBuf> {
     }
 }
 
-fn build_argfile_args(root: &Path, win_args: &Path) -> Result<Vec<String>> {
+fn build_argfile_args(root: &Path, win_args: &Path, universe_root: &Path) -> Result<Vec<String>> {
     let relative = win_args.strip_prefix(root).map_err(|_| {
         DedicatedServerError::ForgeLauncherNotFound("Forge argfile escaped server pack".into())
     })?;
@@ -221,6 +227,8 @@ fn build_argfile_args(root: &Path, win_args: &Path) -> Result<Vec<String>> {
     Ok(vec![
         "@user_jvm_args.txt".into(),
         format!("@{relative}"),
+        "--universe".into(),
+        universe_root.to_string_lossy().into_owned(),
         "nogui".into(),
     ])
 }
@@ -266,9 +274,7 @@ pub fn build_forge_1201_plan(
             "win_args.txt is missing or unsafe".into(),
         ));
     }
-    let mut args = build_argfile_args(&pack_root, &win_args)?;
-    args.push("--universe".into());
-    args.push(universe_root.to_string_lossy().into_owned());
+    let args = build_argfile_args(&pack_root, &win_args, universe_root)?;
     let mods = count_files(&pack_root.join("mods"))?;
     let configs = count_files(&pack_root.join("config"))?;
     Ok(ForgeLaunchPlan {
@@ -299,10 +305,12 @@ mod tests {
         let (win_args, version) = find_forge_args(&root).unwrap();
         assert_eq!(version, "1.20.1-47.3.0");
         assert_eq!(
-            build_argfile_args(&root, &win_args).unwrap(),
+            build_argfile_args(&root, &win_args, Path::new("C:/servers/test")).unwrap(),
             vec![
                 "@user_jvm_args.txt".to_string(),
                 "@libraries/net/minecraftforge/forge/1.20.1-47.3.0/win_args.txt".to_string(),
+                "--universe".to_string(),
+                "C:/servers/test".to_string(),
                 "nogui".to_string(),
             ]
         );
