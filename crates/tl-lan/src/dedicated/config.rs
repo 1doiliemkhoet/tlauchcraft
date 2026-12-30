@@ -45,7 +45,7 @@ impl ManagedServerProperties {
             ..Self::default()
         })
     }
-    fn pairs(&self) -> [(&'static str, String); 7] {
+    fn pairs(&self) -> [(&'static str, String); 8] {
         [
             ("online-mode", self.online_mode.to_string()),
             ("server-ip", self.bind.clone()),
@@ -57,9 +57,55 @@ impl ManagedServerProperties {
                 self.enable_command_block.to_string(),
             ),
             ("sync-chunk-writes", self.sync_chunk_writes.to_string()),
+            ("level-name", "world".into()),
         ]
     }
 }
+
+/// Loads the currently managed settings so Start can re-apply them without
+/// silently resetting an explicitly configured Trusted LAN profile.
+pub fn load_managed_server_properties(path: &Path) -> Result<ManagedServerProperties> {
+    safe_file(path)?;
+    if !path.exists() {
+        return Ok(ManagedServerProperties::default());
+    }
+    let content = fs::read_to_string(path)?;
+    let mut values = std::collections::HashMap::new();
+    for line in content.lines() {
+        if let Some((key, value)) = line.split_once('=') {
+            values.insert(key.trim(), value.trim());
+        }
+    }
+    let bind = values.get("server-ip").copied().filter(|v| !v.is_empty()).unwrap_or("127.0.0.1");
+    let port = values.get("server-port").copied().unwrap_or("25565")
+        .parse::<u16>().map_err(|_| DedicatedServerError::InvalidConfiguration("server-port is invalid".into()))?;
+    let network = if bind == "127.0.0.1" {
+        NetworkProfile::local_only()
+    } else {
+        NetworkProfile::trusted_lan(
+            bind.parse().map_err(|_| DedicatedServerError::InvalidConfiguration("server-ip must be IPv4".into()))?,
+            port,
+        )?
+    };
+    let parse_bool = |key: &str, default: bool| -> Result<bool> {
+        values.get(key).copied().map(str::parse::<bool>).transpose()
+            .map_err(|_| DedicatedServerError::InvalidConfiguration(format!("{key} must be true or false")))
+            .map(|value| value.unwrap_or(default))
+    };
+    let parse_u8 = |key: &str, default: u8| -> Result<u8> {
+        values.get(key).copied().map(str::parse::<u8>).transpose()
+            .map_err(|_| DedicatedServerError::InvalidConfiguration(format!("{key} must be an integer")))
+            .map(|value| value.unwrap_or(default))
+    };
+    let mut managed = ManagedServerProperties::from_network(&network)?;
+    managed.online_mode = parse_bool("online-mode", false)?;
+    managed.view_distance = parse_u8("view-distance", 8)?;
+    managed.simulation_distance = parse_u8("simulation-distance", 5)?;
+    managed.enable_command_block = parse_bool("enable-command-block", true)?;
+    managed.sync_chunk_writes = parse_bool("sync-chunk-writes", true)?;
+    Ok(managed)
+}
+
 fn safe_file(path: &Path) -> Result<()> {
     if path_is_link_or_reparse(path)? {
         return Err(DedicatedServerError::InvalidConfiguration(
