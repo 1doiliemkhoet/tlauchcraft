@@ -362,7 +362,7 @@ mod tests {
         let path = tmp.path().join("server.properties");
         fs::write(
             &path,
-            "online-mode=true\\nlevel-name=old_world\\nmotd=Pack\\n",
+            "online-mode=true\nlevel-name=old_world\nmotd=Pack\n",
         )
         .unwrap();
         update_server_properties(&path, &managed, &tmp.path().join("backups")).unwrap();
