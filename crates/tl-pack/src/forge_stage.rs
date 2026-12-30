@@ -84,6 +84,14 @@ fn copy_verified(
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     safe_ancestors(parent)?;
     let mut input = File::open(source).map_err(|e| e.to_string())?;
+    match fs::hard_link(source, &target) {
+        Ok(()) => return verify_bytes(&target, sha1, bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return verify_bytes(&target, sha1, bytes);
+        }
+        Err(error) if matches!(error.raw_os_error(), Some(17 | 18)) => {}
+        Err(error) => return Err(error.to_string()),
+    }
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -93,7 +101,7 @@ fn copy_verified(
         if count != bytes {
             return Err(std::io::Error::other("partial cache copy"));
         }
-        output.sync_all()
+        output.flush()
     });
     if let Err(e) = copy_result {
         drop(output);

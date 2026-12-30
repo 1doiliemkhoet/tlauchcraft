@@ -10,6 +10,7 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::Path,
+    sync::{atomic::{AtomicUsize, Ordering}, Mutex},
 };
 
 fn file_sha1(path: &Path) -> Result<(String, u64), GameError> {
@@ -74,8 +75,26 @@ pub fn validate_install_files(version: &Value, root: &Path) -> Result<usize, Gam
     let asset_index: Value = serde_json::from_slice(&fs::read(&index.target)?)?;
     let mut files = planned;
     files.extend(plan_asset_objects(&asset_index, root)?);
-    for file in &files {
-        attest(file)?;
+    let next = AtomicUsize::new(0);
+    let first_error = Mutex::new(None::<GameError>);
+    let workers = std::thread::available_parallelism().map(|n| n.get().clamp(4, 8)).unwrap_or(6).min(files.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let next = &next;
+            let first_error = &first_error;
+            scope.spawn(move || loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(file) = files.get(index) else { break };
+                if let Err(error) = attest(file) {
+                    let mut slot = first_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if slot.is_none() { *slot = Some(error); }
+                    break;
+                }
+            });
+        }
+    });
+    if let Some(error) = first_error.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        return Err(error);
     }
     Ok(files.len())
 }
