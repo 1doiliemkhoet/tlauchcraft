@@ -335,7 +335,11 @@ fn should_retry_maven_via_ipv4(
         && (timed_out || status == Some(reqwest::StatusCode::NOT_FOUND))
 }
 
-fn remember_ipv4_success(host: Option<&str>, status: reqwest::StatusCode, prefer_ipv4: &AtomicBool) {
+fn remember_ipv4_success(
+    host: Option<&str>,
+    status: reqwest::StatusCode,
+    prefer_ipv4: &AtomicBool,
+) {
     if host == Some("maven.minecraftforge.net") && status.is_success() {
         prefer_ipv4.store(true, Ordering::Relaxed);
     }
@@ -388,9 +392,7 @@ fn send_forge_maven_request(
                     url
                 )
             })?;
-            if fallback.status().is_success() {
-                prefer_ipv4.store(true, Ordering::Relaxed);
-            }
+            remember_ipv4_success(host, fallback.status(), prefer_ipv4);
             Ok(fallback)
         }
         Err(error) => Err(error.to_string()),
@@ -530,9 +532,7 @@ fn fetch_verified(
                         "{diagnostic}{note}; hint=verify the pinned artifact coordinate and official CDN publication"
                     ));
                 }
-                if status.is_server_error()
-                    || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                {
+                if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                     return Err(format!("{diagnostic}; retryable=true"));
                 }
                 return Err(diagnostic);

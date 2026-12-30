@@ -264,28 +264,49 @@ pub fn assemble_forge_stage(
     let mut minecraft_tasks = Vec::new();
     let installed = plan.len() + assets.len();
     for entry in plan.iter().chain(&assets) {
-        let relative = entry.target.strip_prefix(mojang_cache)
+        let relative = entry
+            .target
+            .strip_prefix(mojang_cache)
             .map_err(|_| "Minecraft cached path escaped root")?
-            .to_str().ok_or("invalid cached path encoding")?
+            .to_str()
+            .ok_or("invalid cached path encoding")?
             .replace('\\', "/");
-        let expected = entry.size.unwrap_or(fs::metadata(&entry.target).map_err(|e| e.to_string())?.len());
+        let expected = entry.size.unwrap_or(
+            fs::metadata(&entry.target)
+                .map_err(|e| e.to_string())?
+                .len(),
+        );
         minecraft_tasks.push((entry.target.clone(), relative, entry.sha1.clone(), expected));
         if entry.role == FileRole::ClientJar {
             let id = &forge.derived_version_id;
-            if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b)) {
+            if !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+            {
                 return Err("unsafe derived Forge version identifier".into());
             }
-            minecraft_tasks.push((entry.target.clone(), format!("versions/{id}/{id}.jar"), entry.sha1.clone(), expected));
+            minecraft_tasks.push((
+                entry.target.clone(),
+                format!("versions/{id}/{id}.jar"),
+                entry.sha1.clone(),
+                expected,
+            ));
         }
     }
     copy_many_verified(&minecraft_tasks, stage, cancel)?;
 
-    let forge_tasks = forge.libraries.iter().map(|entry| (
-        entry.path.clone(),
-        format!("libraries/{}", entry.relative_path),
-        entry.official_sha1.clone(),
-        entry.size_bytes,
-    )).collect::<Vec<_>>();
+    let forge_tasks = forge
+        .libraries
+        .iter()
+        .map(|entry| {
+            (
+                entry.path.clone(),
+                format!("libraries/{}", entry.relative_path),
+                entry.official_sha1.clone(),
+                entry.size_bytes,
+            )
+        })
+        .collect::<Vec<_>>();
     copy_many_verified(&forge_tasks, stage, cancel)?;
     // The native extractor takes verified official Windows archives and must
     // refuse an occupied target, so existing world/game files are never replaced.

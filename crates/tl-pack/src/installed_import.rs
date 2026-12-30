@@ -411,7 +411,7 @@ pub fn snapshot_installed_folder_with_addons<F: FnMut(&'static str, usize, usize
     }
     let lan_addon = if lan_properties {
         if !crate::lan_compat::supports(game, loader_kind, loader_version) {
-            return Err("LAN Properties opt-in currently supports Forge 1.20.1/47.4.0 only".into());
+            return Err("LAN Properties opt-in currently supports Forge 1.20.1/47.4.0 and 47.4.10 only".into());
         }
         if seen_names
             .iter()
@@ -784,7 +784,10 @@ fn copy_verified_local_mod(
     result
 }
 
-fn observed_hashes_cancelled(path: &Path, cancelled: &AtomicBool) -> Result<(u64, String, String), String> {
+fn observed_hashes_cancelled(
+    path: &Path,
+    cancelled: &AtomicBool,
+) -> Result<(u64, String, String), String> {
     observed_hashes_cancelled(path, &AtomicBool::new(false))
 }
 
@@ -800,9 +803,11 @@ fn expected_to_owned(expected: (u64, &str, &str)) -> (u64, String, String) {
     )
 }
 
-const LOCAL_IMPORT_WORKERS: usize = std::thread::available_parallelism()
-    .map(|n| n.get().clamp(4, 8))
-    .unwrap_or(6);
+fn local_import_workers() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(4, 8))
+        .unwrap_or(6)
+}
 const MAX_LOCAL_MOJANG_OBJECTS: usize = 100_000;
 static LOCAL_OBJECT_PART_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -903,7 +908,9 @@ fn observed_sha1_regular_file_cancelled(
     let mut total = 0u64;
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        if cancelled.load(Ordering::Relaxed) { return Err("Local import cancelled".into()); }
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("Local import cancelled".into());
+        }
         let count = input.read(&mut buffer).map_err(|error| error.to_string())?;
         if count == 0 {
             break;
@@ -922,7 +929,10 @@ fn observed_sha1_regular_file_cancelled(
     Ok((total, format!("{:x}", digest.finalize())))
 }
 
-fn observed_sha1_regular_file_cancelled(path: &Path, cancelled: &AtomicBool) -> Result<(u64, String), String> {
+fn observed_sha1_regular_file_cancelled(
+    path: &Path,
+    cancelled: &AtomicBool,
+) -> Result<(u64, String), String> {
     observed_sha1_regular_file_cancelled(path, &AtomicBool::new(false))
 }
 
@@ -1224,7 +1234,7 @@ fn reuse_local_curseforge_mojang_assets(
     let objects = collect_curseforge_mojang_objects(&source_root, &cache_objects_root)?;
     let outcomes = bounded_local_import_map(
         &objects,
-        LOCAL_IMPORT_WORKERS,
+        local_import_workers(),
         cancelled,
         |(source, target, hash)| match import_one_curseforge_mojang_object(
             source, target, hash, cancelled,

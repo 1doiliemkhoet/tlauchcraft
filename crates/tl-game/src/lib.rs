@@ -591,9 +591,8 @@ pub(crate) fn install_file_with_client(
 ) -> Result<(), GameError> {
     let parsed = reqwest::Url::parse(&spec.url)
         .map_err(|error| GameError::InvalidInput(error.to_string()))?;
-    let loopback_http_test = cfg!(test)
-        && parsed.scheme() == "http"
-        && parsed.host_str() == Some("127.0.0.1");
+    let loopback_http_test =
+        cfg!(test) && parsed.scheme() == "http" && parsed.host_str() == Some("127.0.0.1");
     if (!spec.url.starts_with("https://") && !loopback_http_test)
         || spec.url.contains('@')
         || spec.url.contains('#')
@@ -602,17 +601,18 @@ pub(crate) fn install_file_with_client(
             "only HTTPS URLs without credentials/fragments are allowed".into(),
         ));
     }
-    let trusted = loopback_http_test || matches!(
-        parsed.host_str(),
-        Some(
-            "piston-meta.mojang.com"
-                | "piston-data.mojang.com"
-                | "resources.download.minecraft.net"
-                | "libraries.minecraft.net"
-                | "launchermeta.mojang.com"
-                | "launcher.mojang.com"
-        )
-    );
+    let trusted = loopback_http_test
+        || matches!(
+            parsed.host_str(),
+            Some(
+                "piston-meta.mojang.com"
+                    | "piston-data.mojang.com"
+                    | "resources.download.minecraft.net"
+                    | "libraries.minecraft.net"
+                    | "launchermeta.mojang.com"
+                    | "launcher.mojang.com"
+            )
+        );
     if !trusted || (parsed.port().is_some() && !loopback_http_test) {
         return Err(GameError::InvalidInput("unapproved download origin".into()));
     }
