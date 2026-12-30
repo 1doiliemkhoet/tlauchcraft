@@ -31,7 +31,7 @@ const DedicatedServerConsole = memo(function DedicatedServerConsole({serverId,ru
   },[handle]);
   useEffect(()=>{
     let active=true;handle.ready=false;handle.afterSequence=0;handle.append=append;setLogs([]);
-    void dedicatedServer.logs(serverId).then(initial=>{if(!active)return;const bounded=initial.slice(-400);setLogs(bounded);handle.afterSequence=bounded.at(-1)?.sequence??0;handle.ready=true;}).catch(()=>{if(active)handle.ready=true;});
+    void dedicatedServer.logs(serverId).then(initial=>{if(!active)return;const bounded=initial.slice(-400);setLogs(bounded);handle.afterSequence=bounded.length ? bounded[bounded.length-1].sequence : 0;handle.ready=true;}).catch(()=>{if(active)handle.ready=true;});
     return()=>{active=false;handle.ready=false;handle.append=()=>{};};
   },[serverId,handle,append]);
   useEffect(()=>{const el=consoleRef.current;if(el&&autoScrollRef.current)el.scrollTop=el.scrollHeight;},[logs]);
