@@ -2,7 +2,11 @@ use super::{
     error::{DedicatedServerError, Result},
     safe_fs::path_is_link_or_reparse,
 };
-use std::{fs, io::Write, path::{Path, PathBuf}};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 fn checked_eula_path(pack_root: &Path) -> Result<PathBuf> {
     if path_is_link_or_reparse(pack_root)? || !pack_root.is_dir() {
@@ -35,8 +39,7 @@ pub fn is_eula_accepted(pack_root: &Path) -> Result<bool> {
     let content = fs::read_to_string(path)?;
     Ok(content.lines().any(|line| {
         line.split_once('=').is_some_and(|(key, value)| {
-            key.trim().eq_ignore_ascii_case("eula")
-                && value.trim().eq_ignore_ascii_case("true")
+            key.trim().eq_ignore_ascii_case("eula") && value.trim().eq_ignore_ascii_case("true")
         })
     }))
 }
@@ -51,7 +54,10 @@ pub fn accept_eula(pack_root: &Path) -> Result<PathBuf> {
         ));
     }
     let result = (|| -> Result<()> {
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
         file.write_all(b"eula=true\n")?;
         file.sync_all()?;
         drop(file);
@@ -76,8 +82,17 @@ fn replace_file(from: &Path, to: &Path) -> Result<()> {
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
     let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
     let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } == 0 {
-        return Err(DedicatedServerError::Io(std::io::Error::last_os_error().to_string()));
+    if unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        return Err(DedicatedServerError::Io(
+            std::io::Error::last_os_error().to_string(),
+        ));
     }
     Ok(())
 }
@@ -109,9 +124,13 @@ mod tests {
         fs::write(&outside, "eula=true\n").unwrap();
         let link = temp.path().join("eula.txt");
         #[cfg(unix)]
-        if std::os::unix::fs::symlink(&outside, &link).is_err() { return; }
+        if std::os::unix::fs::symlink(&outside, &link).is_err() {
+            return;
+        }
         #[cfg(windows)]
-        if std::os::windows::fs::symlink_file(&outside, &link).is_err() { return; }
+        if std::os::windows::fs::symlink_file(&outside, &link).is_err() {
+            return;
+        }
         assert!(accept_eula(temp.path()).is_err());
     }
 }
