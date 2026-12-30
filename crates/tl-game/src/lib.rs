@@ -589,14 +589,20 @@ pub(crate) fn install_file_with_client(
     allowed_cache_root: Option<&Path>,
     stop_scheduling: Option<&AtomicBool>,
 ) -> Result<(), GameError> {
-    if !spec.url.starts_with("https://") || spec.url.contains('@') || spec.url.contains('#') {
+    let parsed = reqwest::Url::parse(&spec.url)
+        .map_err(|error| GameError::InvalidInput(error.to_string()))?;
+    let loopback_http_test = cfg!(test)
+        && parsed.scheme() == "http"
+        && parsed.host_str() == Some("127.0.0.1");
+    if (!spec.url.starts_with("https://") && !loopback_http_test)
+        || spec.url.contains('@')
+        || spec.url.contains('#')
+    {
         return Err(GameError::InvalidInput(
             "only HTTPS URLs without credentials/fragments are allowed".into(),
         ));
     }
-    let parsed = reqwest::Url::parse(&spec.url)
-        .map_err(|error| GameError::InvalidInput(error.to_string()))?;
-    let trusted = matches!(
+    let trusted = loopback_http_test || matches!(
         parsed.host_str(),
         Some(
             "piston-meta.mojang.com"
@@ -1020,6 +1026,55 @@ mod tests {
             vec!["--basic", "--win", "yes"]
         );
     }
+    #[test]
+    fn interrupted_response_body_is_retried_from_loopback_tcp() {
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for attempt in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 2048];
+                let _ = stream.read(&mut request);
+                if attempt == 0 {
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 128\r\nConnection: close\r\n\r\ntruncated",
+                        )
+                        .unwrap();
+                } else {
+                    let body = b"complete verified response after retry";
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .unwrap();
+                    stream.write_all(body).unwrap();
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("retried.bin");
+        let body = b"complete verified response after retry";
+        let spec = DownloadSpec {
+            url: format!("http://{address}/asset"),
+            expected_sha1: format!("{:x}", Sha1::digest(body)),
+            expected_size: Some(body.len() as u64),
+            target: target.clone(),
+        };
+        let client = Client::builder()
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        install_file_with_client(&spec, &AtomicBool::new(false), &client, None, None).unwrap();
+        server.join().unwrap();
+        assert_eq!(fs::read(target).unwrap(), body);
+    }
+
     #[test]
     fn sha_mismatch() {
         let d = tempfile::tempdir().unwrap();
