@@ -124,7 +124,9 @@ pub fn load_managed_server_properties(path: &Path) -> Result<ManagedServerProper
             .map(|value| value.unwrap_or(default))
     };
     let mut managed = ManagedServerProperties::from_network(&network)?;
-    managed.online_mode = parse_bool("online-mode", false)?;
+    // Dedicated Server sessions use offline identity; never inherit online-mode=true
+    // from a downloaded pack because it breaks non-premium/LAN joins.
+    managed.online_mode = false;
     managed.view_distance = parse_u8("view-distance", 8)?;
     managed.simulation_distance = parse_u8("simulation-distance", 5)?;
     managed.enable_command_block = parse_bool("enable-command-block", true)?;
@@ -347,9 +349,24 @@ mod tests {
                 bind: "192.168.1.10".parse().unwrap()
             }
         );
-        assert!(managed.online_mode);
+        assert!(!managed.online_mode);
         assert_eq!(managed.view_distance, 10);
         assert_eq!(managed.simulation_distance, 6);
+    }
+
+    #[test]
+    fn trusted_lan_wildcard_bind_and_non_premium_properties_are_applied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = NetworkProfile::trusted_lan("0.0.0.0".parse().unwrap(), 25571).unwrap();
+        let managed = ManagedServerProperties::from_network(&profile).unwrap();
+        let path = tmp.path().join("server.properties");
+        fs::write(&path, "online-mode=true\\nlevel-name=old_world\\nmotd=Pack\\n").unwrap();
+        update_server_properties(&path, &managed, &tmp.path().join("backups")).unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.lines().any(|line| line == "server-ip=0.0.0.0"));
+        assert!(text.lines().any(|line| line == "online-mode=false"));
+        assert!(text.lines().any(|line| line == "level-name=world"));
+        assert!(text.lines().any(|line| line == "motd=Pack"));
     }
 
     #[test]
