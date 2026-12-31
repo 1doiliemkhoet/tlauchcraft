@@ -1,11 +1,11 @@
 //! Version-specific audited Forge installer acquisition and approved host runner.
 //! Supports reviewed Forge 1.16.5 and 1.20.1 release adapters with independent
-//! metadata pins. Processor output caching is limited to Forge 1.20.1-47.4.10.
+//! metadata pins. Publication always runs fresh guarded processors so FML and
+//! `verify_forge_runtime_for_pack` receive complete stage evidence including SRG.
 use crate::forge_publish::ApprovedForgePublishInputs;
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
-use sha2::Sha256;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
@@ -24,26 +24,25 @@ use tl_loader::{
         ForgeLibraryOrigin, PackForgeSelection, VerifiedForgeJava, VerifiedForgeLibrary,
     },
     forge_provenance::{audit_official_forge_metadata, SourceRequirement},
-    runtime::{
-        ForgeProcessorCacheKey, ProcessorCacheDisposition, ProcessorExecutionProvenance,
-        VerifiedProcessorExecution, VerifiedProcessorJar,
-        FORGE_1201_47410_CLIENT_PROCESSOR_GRAPH_SHA1,
-    },
+    runtime::{VerifiedProcessorExecution, VerifiedProcessorJar},
 };
 use zip::ZipArchive;
 
 const MAX_LIB: u64 = 256 * 1024 * 1024;
 static FORGE_PART_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
 struct ProcessorCacheLock {
     path: PathBuf,
 }
+#[cfg(test)]
 impl Drop for ProcessorCacheLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
 }
 
+#[cfg(test)]
 fn acquire_processor_cache_lock(
     path: &Path,
     cancelled: &AtomicBool,
@@ -78,16 +77,17 @@ fn acquire_processor_cache_lock(
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 fn is_cache_reparse_point(metadata: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     metadata.file_attributes() & 0x0400 != 0
 }
-#[cfg(not(windows))]
+#[cfg(all(test, not(windows)))]
 fn is_cache_reparse_point(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 
+#[cfg(test)]
 fn reject_cache_reparse_ancestors(path: &Path) -> Result<(), String> {
     for ancestor in path.ancestors() {
         if let Ok(metadata) = fs::symlink_metadata(ancestor) {
@@ -104,6 +104,7 @@ fn reject_cache_reparse_ancestors(path: &Path) -> Result<(), String> {
 
 /// Populate only from an already sealed execution request. The staging directory
 /// is private and renamed atomically while holding a process-wide file lock.
+#[cfg(test)]
 fn populate_processor_cache(
     request: &tl_loader::runtime::ProcessorRunRequest,
     cache_root: &Path,
@@ -980,71 +981,28 @@ pub fn prepare_official_windows_1165_with_metrics(
         forge_version: selected_forge.into(),
         pack_archive_sha256: archive_sha256.to_owned(),
     };
-    let processor_started = std::time::Instant::now();
-    let (executed, cache_disposition) = if release.minecraft == "1.20.1"
-        && cfg!(target_arch = "x86_64")
-    {
-        let cache_key = ForgeProcessorCacheKey {
-            mc_version: release.minecraft.into(),
-            forge_version: release.forge.into(),
-            installer_sha1: release.installer_sha1.into(),
-            processor_graph_digest: FORGE_1201_47410_CLIENT_PROCESSOR_GRAPH_SHA1.into(),
-            java_major: release.java_major(),
-            platform: "windows-x86_64".into(),
-        };
-        let key_bytes = serde_json::to_vec(&cache_key).map_err(|e| e.to_string())?;
-        let key_digest = hex::encode(Sha256::digest(&key_bytes));
-        let cache_root = data_dir
-            .join("cache")
-            .join("forge-processor")
-            .join(key_digest);
-        let (execution, disposition) = VerifiedProcessorExecution::run_official_windows_with_cache(
-            &selection,
-            &installer,
-            &profile_json,
-            &derived,
-            &bindings,
-            &java_sha,
-            explicitly_approved_host_execution,
-            cancelled,
-            &cache_root,
-            &cache_key,
-        )
-        .map_err(|e| format!("official Forge processor execution refused/failed: {e}"))?;
-        if execution.provenance() == ProcessorExecutionProvenance::FreshProcessorExecution
-            && release.forge == "47.4.10"
-        {
-            // Cache population is opportunistic; a cache write failure must not
-            // invalidate the freshly verified execution or abort import.
-            let _ =
-                populate_processor_cache(execution.request(), &cache_root, operation_id, cancelled);
-        }
-        (execution, Some(disposition))
-    } else {
-        (
-            VerifiedProcessorExecution::run_official_windows_1165(
-                &selection,
-                &installer,
-                &profile_json,
-                &derived,
-                &bindings,
-                &java_sha,
-                explicitly_approved_host_execution,
-                cancelled,
-            )
-            .map_err(|e| format!("official Forge processor execution refused/failed: {e}"))?,
-            None,
-        )
-    };
-    if let Some(disposition) = cache_disposition {
+    let processor_started = Instant::now();
+    // Always execute the reviewed processor graph fresh for instance publication.
+    // The partial `cache/forge-processor` restore intentionally omits unpinned
+    // intermediate outputs (`generated/client-srg.jar`), stage markers, and
+    // processor logs, which `verify_forge_runtime_for_pack`, `forge_publish`,
+    // and Forge 1.20.1 FML all require.
+    let executed = VerifiedProcessorExecution::run_official_windows_1165(
+        &selection,
+        &installer,
+        &profile_json,
+        &derived,
+        &bindings,
+        &java_sha,
+        explicitly_approved_host_execution,
+        cancelled,
+    )
+    .map_err(|e| format!("official Forge processor execution refused/failed: {e}"))?;
+    if release.minecraft == "1.20.1" && cfg!(target_arch = "x86_64") {
         metrics.record_processor_cache(
-            disposition == ProcessorCacheDisposition::Hit,
-            disposition == ProcessorCacheDisposition::Invalidated,
-            if executed.provenance() == ProcessorExecutionProvenance::VerifiedCacheRestore {
-                crate::metrics::ProcessorProvenance::VerifiedCacheRestore
-            } else {
-                crate::metrics::ProcessorProvenance::FreshProcessorExecution
-            },
+            false,
+            false,
+            crate::metrics::ProcessorProvenance::FreshProcessorExecution,
         );
     }
     let processor_elapsed = processor_started.elapsed();
