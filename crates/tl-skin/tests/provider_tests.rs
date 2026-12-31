@@ -377,11 +377,15 @@ fn forge_config_opt_in_adds_lan_source_and_opt_out_removes_stale_root() {
 fn skin_service_root_rejects_non_private_or_malformed_urls() {
     use tl_skin::provider::validate_skin_service_root;
     assert!(validate_skin_service_root("http://192.168.1.42:8765/").is_ok());
+    assert!(validate_skin_service_root("http://26.12.34.56:8765/").is_ok());
+    assert!(validate_skin_service_root("http://100.64.1.2:8765/").is_ok());
     for root in [
         "http://192.168.1.42:8765",
         "http://192.168.1.42:8765/{username}",
         "http://8.8.8.8:8765/",
         "http://0.0.0.0:8765/",
+        "http://127.0.0.1:8765/",
+        "http://169.254.1.2:8765/",
         "http://user:pass@192.168.1.42:8765/",
         "https://192.168.1.42:8765/",
         "http://localhost:8765/",

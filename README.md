@@ -159,9 +159,9 @@
 
 ---
 
-### Quy trình 3: Skin Studio & Trusted LAN Skin Sync (tùy chọn)
+### Quy trình 3: Skin Studio & Trusted LAN / Radmin VPN Skin Sync (tùy chọn)
 1. Vào tab **Skin studio** → chọn Profile, đặt tên skin, chọn model **Classic** hoặc **Slim** → bấm **Import PNG** (hỗ trợ PNG `64×64` / `64×32`) → bấm **Use for profile** (hoặc **Override instance**).
-2. Muốn thấy skin nhau trong mạng LAN tin cậy (yêu cầu instance đã bật `Custom Skin`):
-   - **Host:** chọn tab **Host**, chọn IPv4 LAN, bấm **Start Host**, sau đó gửi **LAN Skin URL** và **Session Token** (bấm Copy Token) cho bạn bè trong LAN.
-   - **Guest:** chọn tab **Guest**, dán **LAN Skin URL**, **Session Token**, chọn instance Forge → bấm **Join & Sync Skin** rồi mới bấm Launch Minecraft.
+2. Muốn thấy skin nhau qua **LAN** hoặc **Radmin VPN (`26.x.x.x`)** (yêu cầu instance của cả Host và bạn bè đều tích `Custom Skin` lúc import):
+   - **Host:** chọn tab **Host**, chọn IPv4 **Radmin VPN (`26.x.x.x`)** hoặc **LAN (`192.168.x.x`)** (bấm **Refresh IP** nếu vừa mới bật Radmin VPN), bấm **Start Host**, rồi gửi **LAN Skin URL** (Copy URL) và **Session Token** (Copy Token) cho bạn bè.
+   - **Guest:** chọn tab **Guest**, dán **LAN Skin URL**, **Session Token**, chọn instance Forge → bấm **Join & Sync Skin** rồi mới bấm **Launch Minecraft** (Host cũng bấm Launch sau khi Start Host để CustomSkinLoader dùng nguồn LAN).
    - Khi chơi xong, Host bấm **Stop Host** để tắt dịch vụ và tự dọn cấu hình LAN trong `CustomSkinLoader.json`.

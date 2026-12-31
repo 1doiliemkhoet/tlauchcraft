@@ -397,7 +397,21 @@ struct LanSkinEndpoint {
     port: u16,
 }
 
-/// Accept only an explicit RFC1918 IPv4 HTTP root with a port and trailing slash.
+fn is_trusted_lan_or_vpn_ipv4(ip: Ipv4Addr) -> bool {
+    if ip.is_unspecified()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+    {
+        return false;
+    }
+    let octets = ip.octets();
+    ip.is_private() || octets[0] == 26 || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+}
+
+/// Accept only an explicit private LAN (RFC1918) or trusted VPN (Radmin 26.x.x.x,
+/// CGNAT 100.64.x.x) IPv4 HTTP root with a port and trailing slash.
 /// Hostnames, public IPs, wildcard/loopback/link-local IPs, credentials, URL templates,
 /// subpaths, queries and fragments are deliberately rejected.
 fn parse_private_lan_skin_root(root: &str) -> crate::Result<LanSkinEndpoint> {
@@ -427,7 +441,7 @@ fn parse_private_lan_skin_root(root: &str) -> crate::Result<LanSkinEndpoint> {
         return Err(invalid());
     }
     let ip = ip_text.parse::<Ipv4Addr>().map_err(|_| invalid())?;
-    if !ip.is_private() || ip.is_unspecified() || ip.is_loopback() || ip.is_link_local() {
+    if !is_trusted_lan_or_vpn_ipv4(ip) {
         return Err(invalid());
     }
     let port = port_text.parse::<u16>().map_err(|_| invalid())?;

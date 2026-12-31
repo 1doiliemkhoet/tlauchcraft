@@ -30,9 +30,23 @@ fn desktop_capabilities() -> Capabilities {
     let features = ["profiles", "instances", "versions", "modpacks", "pack_inspection", "skins", "lan",
         "game", "settings", "downloads"]
         .into_iter()
-        .map(|feature| (feature, feature == "profiles" || feature == "instances" || feature == "pack_inspection" || feature == "settings" || feature == "game" || feature == "skins"))
+        .map(|feature| (feature, matches!(feature, "profiles" | "instances" | "pack_inspection" | "settings" | "game" | "skins" | "lan")))
         .collect();
     Capabilities { schema_version: CONTRACT_VERSION, provider: "tl-core + tl-storage", features }
+}
+
+#[tauri::command]
+async fn lan_status() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let host_ipv4 = server_ops::discover_host_ipv4_addresses();
+        serde_json::json!({
+            "dedicated_server_ready": true,
+            "lan_skin_sync_ready": true,
+            "host_ipv4": host_ipv4,
+        })
+    })
+    .await
+    .map_err(|e| format!("LAN status worker failed: {e}"))
 }
 
 fn open_store() -> Result<SqliteStore, CoreError> {
@@ -766,6 +780,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             desktop_capabilities,
+            lan_status,
             profile_list,
             profile_create,
             skin_ops::skin_list,

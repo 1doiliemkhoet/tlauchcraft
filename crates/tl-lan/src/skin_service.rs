@@ -154,17 +154,36 @@ impl From<std::io::Error> for SkinServiceError {
 }
 pub type SkinResult<T> = std::result::Result<T, SkinServiceError>;
 
-/// Starts a real HTTP listener. Only RFC1918 IPv4 addresses are accepted.
+/// Accepts RFC1918 private LAN IPv4 addresses, Radmin VPN (`26.0.0.0/8`),
+/// and CGNAT VPN (`100.64.0.0/10`) while rejecting loopback, unspecified,
+/// link-local, multicast, broadcast, and general public Internet addresses.
+pub fn is_trusted_lan_or_vpn_ipv4(ip: Ipv4Addr) -> bool {
+    if ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_link_local()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+    {
+        return false;
+    }
+    let octets = ip.octets();
+    ip.is_private() || octets[0] == 26 || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+}
+
+/// Starts a real HTTP listener. Accepts private LAN (RFC1918) and trusted VPN
+/// (Radmin `26.x.x.x`, CGNAT `100.64.x.x`) IPv4 addresses.
 /// Port zero is permitted so the OS can choose an available port.
 pub fn start_session(config: SessionConfig) -> SkinResult<SkinSession> {
     start_session_inner(config, false)
 }
 fn start_session_inner(config: SessionConfig, allow_loopback: bool) -> SkinResult<SkinSession> {
-    if !(config.bind_ip.is_private() || (allow_loopback && config.bind_ip.is_loopback()))
+    if !(is_trusted_lan_or_vpn_ipv4(config.bind_ip)
+        || (allow_loopback && config.bind_ip.is_loopback()))
         || config.bind_ip.is_unspecified()
     {
         return Err(SkinServiceError::InvalidBind(
-            "skin service must bind a private LAN IPv4 address".into(),
+            "skin service must bind a private LAN or trusted VPN (e.g. Radmin 26.x.x.x) IPv4 address"
+                .into(),
         ));
     }
     validate_username(&config.host_username).map_err(SkinServiceError::InvalidInput)?;
@@ -369,7 +388,11 @@ fn handle_connection(shared: &Arc<Shared>, remote: SocketAddr, stream: &mut TcpS
         return Response::empty(503);
     }
     let remote_ip = match remote.ip() {
-        IpAddr::V4(ip) if ip.is_private() || (shared.allow_loopback && ip.is_loopback()) => ip,
+        IpAddr::V4(ip)
+            if is_trusted_lan_or_vpn_ipv4(ip) || (shared.allow_loopback && ip.is_loopback()) =>
+        {
+            ip
+        }
         _ => return Response::empty(403),
     };
     let mut header_bytes = Vec::with_capacity(2048);
@@ -738,11 +761,16 @@ mod tests {
     }
     #[test]
     fn bind_policy_rejects_wildcard_and_public_ip() {
+        assert!(is_trusted_lan_or_vpn_ipv4(Ipv4Addr::new(192, 168, 1, 10)));
+        assert!(is_trusted_lan_or_vpn_ipv4(Ipv4Addr::new(26, 12, 34, 56)));
+        assert!(is_trusted_lan_or_vpn_ipv4(Ipv4Addr::new(100, 64, 1, 2)));
         for ip in [
             Ipv4Addr::UNSPECIFIED,
             Ipv4Addr::new(8, 8, 8, 8),
             Ipv4Addr::LOCALHOST,
+            Ipv4Addr::new(169, 254, 1, 2),
         ] {
+            assert!(!is_trusted_lan_or_vpn_ipv4(ip), "{ip}");
             assert!(start_session(SessionConfig {
                 bind_ip: ip,
                 port: 0,

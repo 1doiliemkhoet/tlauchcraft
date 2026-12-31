@@ -636,19 +636,20 @@ export default function App() {
             <p>Provider: {playReady?.skin_provider_status ?? 'PreviewOnly / select a verified instance'}</p>
             <p>Local rendering: NOT_VERIFIED · LAN peer visibility: NOT_VERIFIED.</p>
             <section className="panel" aria-label="Trusted LAN Skin Sync">
-              <h3>Trusted LAN Skin Sync (Opt-in)</h3>
-              <Notice><strong>D-001 · Trusted network only.</strong> Session Token grants access to a temporary LAN skin service. Share it only with people and devices on a private network you trust. Never forward ports or expose this service to the public Internet.</Notice>
+              <h3>Trusted LAN / Radmin VPN Skin Sync (Opt-in)</h3>
+              <Notice><strong>D-001 · Trusted network only.</strong> Session Token grants access to a temporary LAN / Radmin VPN skin service. Share it only with people and devices on a private network or Radmin VPN room you trust. Never forward ports or expose this service to the public Internet.</Notice>
               <div className="form-row">
                 <button className={lanSkinMode==='host'?'primary':''} onClick={()=>setLanSkinMode('host')}>Host</button>
                 <button className={lanSkinMode==='guest'?'primary':''} onClick={()=>setLanSkinMode('guest')}>Guest</button>
               </div>
               {lanSkinMode==='host' ? <>
-                <p className="muted">Start a temporary skin service bound to one private IPv4 address. The currently selected profile skin is registered when available.</p>
+                <p className="muted">Start a temporary skin service bound to one private LAN or Radmin VPN (<code>26.x.x.x</code>) IPv4 address. The currently selected profile skin is registered when available.</p>
                 <div className="form-row">
                   <select aria-label="Private LAN IPv4" value={lanSkinBindIp} onChange={e=>setLanSkinBindIp(e.target.value)}>
-                    <option value="">Choose private LAN IPv4</option>
-                    {lanSkinIpv4.map(ip=><option key={ip} value={ip}>{ip}</option>)}
+                    <option value="">Choose LAN / Radmin VPN IPv4</option>
+                    {lanSkinIpv4.map(ip=><option key={ip} value={ip}>{ip.startsWith('26.') ? `${ip} (Radmin VPN)` : ip}</option>)}
                   </select>
+                  <button disabled={busy || !caps.features.lan} onClick={()=>void operations.listLanSkinIpv4(caps).then(ips=>{setLanSkinIpv4(ips);setLanSkinBindIp(current=>current&&ips.includes(current)?current:(ips[0]||''));setLanSkinMessage(`Detected ${ips.length} LAN/VPN IPv4 address(es).`);}).catch(e=>setLanSkinMessage('LAN / Radmin VPN IPv4 discovery failed: '+backendError(e)))}>Refresh IP</button>
                   <button disabled={busy || !caps.features.lan || !selectedProfile || !lanSkinBindIp || Boolean(lanHostSession)}
                     onClick={()=>void run('Start trusted LAN skin session',async()=>{
                       const result=await operations.startLanSkinSession(caps,lanSkinBindIp,selectedProfile);
@@ -664,20 +665,20 @@ export default function App() {
                     })}>Stop Host</button>
                 </div>
                 {lanHostSession && <div className="panel">
-                  <div className="item"><strong>LAN Skin URL</strong><span className="mono">{lanHostSession.skin_service_root}</span></div>
+                  <div className="item"><strong>LAN Skin URL</strong><span className="mono">{lanHostSession.skin_service_root}</span><button type="button" className="copy-btn" onClick={()=>void navigator.clipboard.writeText(lanHostSession.skin_service_root).then(()=>setLanSkinMessage('LAN Skin URL copied.')).catch(()=>setLanSkinMessage('Clipboard access denied; copy URL manually.'))}>Copy URL</button></div>
                   <label>Session Token
                     <input aria-label="Host Session Token" type={showLanToken?'text':'password'} readOnly value={lanHostSession.session_token}/>
                   </label>
                   <div className="form-row">
                     <button onClick={()=>setShowLanToken(value=>!value)}>{showLanToken?'Hide Token':'Show Token'}</button>
-                    <button onClick={()=>void navigator.clipboard.writeText(lanHostSession.session_token).then(()=>setLanSkinMessage('Session Token copied. Share only on your trusted LAN.')).catch(()=>setLanSkinMessage('Clipboard access denied; reveal and copy the token manually.'))}>Copy Token</button>
+                    <button onClick={()=>void navigator.clipboard.writeText(lanHostSession.session_token).then(()=>setLanSkinMessage('Session Token copied. Share only on your trusted LAN / Radmin VPN.')).catch(()=>setLanSkinMessage('Clipboard access denied; reveal and copy the token manually.'))}>Copy Token</button>
                   </div>
                   <p className="muted">Host bind: {lanHostSession.bind_ip}. Token is shown masked by default and is not written to launcher logs or JVM arguments.</p>
                 </div>}
               </> : <>
-                <p className="muted">Join the Host's private LAN service, register this offline identity, then upload the currently selected skin PNG.</p>
+                <p className="muted">Join the Host's private LAN / Radmin VPN skin service, register this offline identity, then upload the currently selected skin PNG.</p>
                 <label>LAN Skin URL
-                  <input aria-label="Guest LAN Skin URL" value={lanGuestRoot} onChange={e=>setLanGuestRoot(e.target.value)} placeholder="http://192.168.x.x:port/"/>
+                  <input aria-label="Guest LAN Skin URL" value={lanGuestRoot} onChange={e=>setLanGuestRoot(e.target.value)} placeholder="http://26.x.x.x:port/ hoặc http://192.168.x.x:port/"/>
                 </label>
                 <label>Session Token
                   <input aria-label="Guest Session Token" type="password" value={lanGuestToken} onChange={e=>setLanGuestToken(e.target.value)} placeholder="Paste token received from Host"/>

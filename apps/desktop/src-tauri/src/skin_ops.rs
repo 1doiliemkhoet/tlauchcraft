@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs, io::{Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -127,20 +127,24 @@ pub struct LanSkinJoinReceipt {
     pub status: &'static str,
 }
 
-fn private_ipv4(ip: Ipv4Addr) -> bool { ip.is_private() && !ip.is_loopback() && !ip.is_unspecified() }
+fn private_ipv4(ip: Ipv4Addr) -> bool {
+    skin_service::is_trusted_lan_or_vpn_ipv4(ip)
+}
 
-/// Discover the private IPv4 address selected by the OS route table. The UI lets
-/// the user explicitly choose this returned address; backend validates it again.
+/// Discover active private LAN (RFC1918) and trusted VPN (Radmin 26.x.x.x,
+/// CGNAT 100.64.x.x) IPv4 addresses on this machine. The UI lets the user
+/// explicitly choose one returned address; backend validates it again.
 #[tauri::command]
 pub async fn lan_skin_list_private_ipv4() -> Result<Vec<String>,String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let socket=UdpSocket::bind((Ipv4Addr::UNSPECIFIED,0)).map_err(|e|e.to_string())?;
-        socket.connect("192.0.2.1:9").map_err(|e|format!("Unable to determine LAN interface: {e}"))?;
-        let ip=match socket.local_addr().map_err(|e|e.to_string())?.ip() {
-            std::net::IpAddr::V4(ip) if private_ipv4(ip)=>ip,
-            _=>return Err("No active private LAN IPv4 route was detected".into()),
-        };
-        Ok(vec![ip.to_string()])
+        let ips: Vec<String> = crate::server_ops::discover_host_ipv4_addresses()
+            .into_iter()
+            .map(|entry| entry.ip)
+            .collect();
+        if ips.is_empty() {
+            return Err("No active private LAN or Radmin VPN IPv4 interface was detected".into());
+        }
+        Ok(ips)
     }).await.map_err(|e|format!("LAN interface worker failed: {e}"))?
 }
 
@@ -161,8 +165,8 @@ pub async fn lan_skin_start_session(
 ) -> Result<LanSkinHostSession,String> {
     let shared=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let ip:Ipv4Addr=bind_ip.parse().map_err(|_|"Select a valid private IPv4 address")?;
-        if !private_ipv4(ip) { return Err("LAN skin service can bind only to a private LAN IPv4 address".into()); }
+        let ip:Ipv4Addr=bind_ip.parse().map_err(|_|"Select a valid LAN or Radmin VPN IPv4 address")?;
+        if !private_ipv4(ip) { return Err("LAN skin service can bind only to a private LAN or Radmin VPN (26.x.x.x) IPv4 address".into()); }
         let profile_uuid=Uuid::parse_str(&profile_id).map_err(|_|"Invalid profile ID")?;
         let (profile,library)=profile_and_library(profile_uuid)?;
         let mut host=shared.host.lock().map_err(|_|"LAN skin state unavailable")?;
@@ -246,7 +250,7 @@ fn parse_service_address(root:&str)->Result<SocketAddr,String> {
         .ok_or("Invalid LAN Skin URL")?;
     let (ip,port)=authority.rsplit_once(':').ok_or("LAN Skin URL must include a port")?;
     let ip:Ipv4Addr=ip.parse().map_err(|_|"LAN Skin URL must use an IPv4 address")?;
-    if !private_ipv4(ip) { return Err("LAN Skin URL must point to a private LAN IPv4 address".into()); }
+    if !private_ipv4(ip) { return Err("LAN Skin URL must point to a private LAN or Radmin VPN (26.x.x.x) IPv4 address".into()); }
     let port:u16=port.parse().map_err(|_|"Invalid LAN Skin port")?;
     Ok(SocketAddr::from((ip,port)))
 }
@@ -383,7 +387,11 @@ mod lan_skin_desktop_tests {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<LanSkinState>();
         assert!(!private_ipv4(Ipv4Addr::LOCALHOST));
+        assert!(!private_ipv4(Ipv4Addr::UNSPECIFIED));
+        assert!(!private_ipv4(Ipv4Addr::new(8,8,8,8)));
         assert!(private_ipv4(Ipv4Addr::new(192,168,1,10)));
+        assert!(private_ipv4(Ipv4Addr::new(26,12,34,56)));
+        assert!(private_ipv4(Ipv4Addr::new(100,64,1,2)));
     }
     #[test]
     fn local_config_writer_has_explicit_lan_off_cleanup_contract() {

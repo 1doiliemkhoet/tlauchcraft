@@ -200,7 +200,7 @@ fn sort_host_ipv4(mut list: Vec<HostIpv4Address>) -> Vec<HostIpv4Address> {
 }
 
 #[cfg(windows)]
-fn discover_host_ipv4_addresses() -> Vec<HostIpv4Address> {
+pub(crate) fn discover_host_ipv4_addresses() -> Vec<HostIpv4Address> {
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct MibIpAddrRow {
@@ -262,7 +262,7 @@ fn discover_host_ipv4_addresses() -> Vec<HostIpv4Address> {
 }
 
 #[cfg(not(windows))]
-fn discover_host_ipv4_addresses() -> Vec<HostIpv4Address> {
+pub(crate) fn discover_host_ipv4_addresses() -> Vec<HostIpv4Address> {
     discover_route_ipv4_fallback()
 }
 
@@ -917,7 +917,7 @@ impl ServerOpsState {
     pub fn shutdown(&self) {
         let managers = self.managers.lock().map(|m| m.values().cloned().collect::<Vec<_>>()).unwrap_or_default();
         for manager in managers {
-            if let Ok(mut manager) = manager.lock() {
+            if let Ok(manager) = manager.lock() {
                 if matches!(manager.state(), ProcessState::Starting | ProcessState::Running | ProcessState::Stopping) {
                     let _ = manager.stop_gracefully();
                 }
