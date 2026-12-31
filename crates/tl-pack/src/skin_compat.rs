@@ -66,6 +66,20 @@ pub fn possible_conflict(filename: &str) -> bool {
         .any(|part| name.contains(part))
 }
 
+pub fn known_incompatible_mod(filename: &str) -> Option<&'static str> {
+    let name: String = filename
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if name.contains("bettertab") {
+        return Some(
+            "Custom Skin (CustomSkinLoader) conflicts with Better Tab (better_tab) at startup; import without Custom Skin or remove Better Tab from the source profile first",
+        );
+    }
+    None
+}
+
 #[derive(Deserialize)]
 struct Release {
     id: String,
@@ -219,6 +233,8 @@ mod tests {
         assert!(!pinned_override("mods/other.jar", spec.sha256));
         assert!(possible_conflict("CustomSkinLoader_Fake.jar"));
         assert!(!possible_conflict("jei.jar"));
+        assert!(known_incompatible_mod("better_tab-2.2.1+1.20.1-forge.jar").is_some());
+        assert!(known_incompatible_mod("jei.jar").is_none());
     }
 
     #[test]

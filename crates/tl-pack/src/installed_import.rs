@@ -438,6 +438,12 @@ pub fn snapshot_installed_folder_with_addons<F: FnMut(&'static str, usize, usize
         {
             return Err("Possible existing skin provider; refusing duplicate skin mods".into());
         }
+        if let Some(reason) = seen_names
+            .iter()
+            .find_map(|name| crate::skin_compat::known_incompatible_mod(name))
+        {
+            return Err(reason.into());
+        }
         progress("local_import.verifying_skin_addon", 0, 1);
         let bytes = crate::skin_compat::download(game, loader_kind, cancelled)?;
         progress("local_import.verifying_skin_addon", 1, 1);
@@ -480,6 +486,8 @@ pub fn snapshot_installed_folder_with_addons<F: FnMut(&'static str, usize, usize
         "modpack",
         "packmenu",
         "fancymenu",
+        "tacz",
+        "structures",
     ];
     let mut assets = Vec::<(String, PathBuf, u64)>::new();
     let mut seen_paths = HashSet::new();
@@ -1895,5 +1903,46 @@ mod tests {
             &AtomicBool::new(true),
         );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn snapshot_includes_tacz_and_structures_assets() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join("DeceasedCraft");
+        let snapshot = temp.path().join("private-snapshot.zip");
+        fs::create_dir_all(profile.join("mods")).unwrap();
+        fs::create_dir_all(profile.join("tacz/tacz_default_gun")).unwrap();
+        fs::create_dir_all(profile.join("structures/active")).unwrap();
+        fs::create_dir_all(profile.join("saves/world")).unwrap();
+        fs::write(profile.join("mods/example.jar"), b"fake jar bytes").unwrap();
+        fs::write(profile.join("tacz/tacz-pre.toml"), b"gunpack = true").unwrap();
+        fs::write(profile.join("tacz/tacz_default_gun/gun.json"), b"{}").unwrap();
+        fs::write(profile.join("structures/active/ruin.rcst"), b"ruin").unwrap();
+        fs::write(profile.join("saves/world/level.dat"), b"world").unwrap();
+        fs::write(
+            profile.join("minecraftinstance.json"),
+            r#"{
+                "name": "DeceasedCraft",
+                "gameVersion": "1.20.1",
+                "baseModLoader": { "name": "forge-47.4.10" },
+                "installedAddons": [
+                    { "addonID": 100, "installedFile": { "id": 200, "fileNameOnDisk": "example.jar" } }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let report =
+            snapshot_installed_folder(&profile, &snapshot, &AtomicBool::new(false)).unwrap();
+        assert!(report.overrides.iter().any(|p| p == "tacz/tacz-pre.toml"));
+        assert!(report
+            .overrides
+            .iter()
+            .any(|p| p == "tacz/tacz_default_gun/gun.json"));
+        assert!(report
+            .overrides
+            .iter()
+            .any(|p| p == "structures/active/ruin.rcst"));
+        assert!(!report.overrides.iter().any(|p| p.starts_with("saves/")));
     }
 }

@@ -137,6 +137,35 @@ fn archive_instance_directory(i:&GameInstance)->Result<Option<PathBuf>,String> {
     archive_instance_directory_under(&base,i)
 }
 
+fn is_transient_dir_lock(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(error.raw_os_error(), Some(5) | Some(32))
+}
+
+fn format_archive_rename_error(error: &std::io::Error) -> String {
+    if is_transient_dir_lock(error) {
+        format!(
+            "Unable to archive instance: another app (Minecraft, Crash Assistant, File Explorer, or an editor) is still using files inside this instance folder. Close them and retry. ({error})"
+        )
+    } else {
+        format!("Unable to archive instance: {error}")
+    }
+}
+
+fn rename_instance_dir_with_retry(source: &Path, target: &Path) -> Result<(), String> {
+    const MAX_ATTEMPTS: usize = 6;
+    for attempt in 1..=MAX_ATTEMPTS {
+        match fs::rename(source, target) {
+            Ok(()) => return Ok(()),
+            Err(error) if is_transient_dir_lock(&error) && attempt < MAX_ATTEMPTS => {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            Err(error) => return Err(format_archive_rename_error(&error)),
+        }
+    }
+    Err("Unable to archive instance: directory rename exhausted retries".into())
+}
+
 fn archive_instance_directory_under(base:&Path,i:&GameInstance)->Result<Option<PathBuf>,String> {
     i.validate().map_err(|e|e.to_string())?;
     let source=base.join(&i.root_path);
@@ -168,7 +197,7 @@ fn archive_instance_directory_under(base:&Path,i:&GameInstance)->Result<Option<P
     if fs::symlink_metadata(&target).is_ok() {
         return Err("Deleted instance backup already exists; refusing overwrite".into());
     }
-    fs::rename(&source,&target).map_err(|e|format!("Unable to archive instance: {e}"))?;
+    rename_instance_dir_with_retry(&source, &target)?;
     Ok(Some(target))
 }
 
@@ -896,5 +925,18 @@ mod tests {
             min_ram_mb:4096,max_ram_mb:512
         };
         assert!(tl_game::build_command(&config).is_err());
+    }
+
+    #[test]
+    fn archive_rename_error_explains_directory_lock() {
+        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Access is denied.");
+        let msg = format_archive_rename_error(&denied);
+        assert!(msg.contains("Crash Assistant"));
+        assert!(msg.contains("File Explorer"));
+        let other = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+        assert_eq!(
+            format_archive_rename_error(&other),
+            "Unable to archive instance: missing"
+        );
     }
 }
