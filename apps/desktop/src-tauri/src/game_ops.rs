@@ -137,6 +137,205 @@ fn archive_instance_directory(i:&GameInstance)->Result<Option<PathBuf>,String> {
     archive_instance_directory_under(&base,i)
 }
 
+fn strip_windows_verbatim_prefix(path: &Path) -> Option<String> {
+    let raw = path.to_str()?;
+    if raw.is_empty() || raw.contains('\0') {
+        return None;
+    }
+    if raw.starts_with(r"\\?\UNC\") || raw.starts_with(r"\\?\unc\") {
+        return None;
+    }
+    let normalized = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    if normalized.is_empty() {
+        return None;
+    }
+    Some(normalized.to_owned())
+}
+
+fn resolve_executable_in_paths(executable: &Path, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    if executable.is_absolute() {
+        return executable.is_file().then(|| {
+            fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf())
+        });
+    }
+    let has_exe = executable
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    let with_exe = if has_exe {
+        None
+    } else {
+        executable
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| PathBuf::from(format!("{name}.exe")))
+    };
+    let search_paths = path_env?;
+    for dir in std::env::split_paths(search_paths) {
+        let direct = dir.join(executable);
+        if direct.is_file() {
+            return Some(fs::canonicalize(&direct).unwrap_or(direct));
+        }
+        if let Some(ref exe_name) = with_exe {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() {
+                return Some(fs::canonicalize(&candidate).unwrap_or(candidate));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+mod gpu_pref {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    type Hkey = *mut c_void;
+    const HKEY_CURRENT_USER: Hkey = 0x8000_0001u32 as usize as Hkey;
+    const KEY_QUERY_VALUE: u32 = 0x0001;
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_SZ: u32 = 1;
+    const ERROR_SUCCESS: i32 = 0;
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+    const USER_GPU_PREFS_SUBKEY: &str = "Software\\Microsoft\\DirectX\\UserGpuPreferences";
+    const HIGH_PERFORMANCE_VALUE: &str = "GpuPreference=2;";
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegCreateKeyExW(
+            hkey: Hkey,
+            sub_key: *const u16,
+            reserved: u32,
+            class: *const u16,
+            options: u32,
+            sam_desired: u32,
+            security_attributes: *const c_void,
+            phk_result: *mut Hkey,
+            disposition: *mut u32,
+        ) -> i32;
+        fn RegQueryValueExW(
+            hkey: Hkey,
+            value_name: *const u16,
+            reserved: *mut u32,
+            value_type: *mut u32,
+            data: *mut u8,
+            data_len: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            hkey: Hkey,
+            value_name: *const u16,
+            reserved: u32,
+            value_type: u32,
+            data: *const u8,
+            cb_data: u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: Hkey) -> i32;
+    }
+
+    struct RegKeyGuard(Hkey);
+    impl Drop for RegKeyGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let _ = RegCloseKey(self.0);
+                }
+            }
+        }
+    }
+
+    fn to_wide_null(text: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(text)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    /// Ensure Windows assigns High Performance GPU (`GpuPreference=2;`) to the
+    /// client Java executable without overwriting any existing user preference.
+    pub fn ensure_high_performance_gpu_for_subkey(
+        subkey: &str,
+        executable_path: &str,
+    ) -> Result<bool, String> {
+        let subkey_w = to_wide_null(subkey);
+        let value_name_w = to_wide_null(executable_path);
+        let mut hkey: Hkey = std::ptr::null_mut();
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey_w.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_QUERY_VALUE | KEY_SET_VALUE,
+                std::ptr::null(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(format!("RegCreateKeyExW failed with code {status}"));
+        }
+        let _guard = RegKeyGuard(hkey);
+
+        let query_status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                value_name_w.as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if query_status == ERROR_SUCCESS {
+            return Ok(false);
+        }
+        if query_status != ERROR_FILE_NOT_FOUND {
+            return Err(format!("RegQueryValueExW failed with code {query_status}"));
+        }
+
+        let data_w = to_wide_null(HIGH_PERFORMANCE_VALUE);
+        let byte_len = u32::try_from(data_w.len() * std::mem::size_of::<u16>())
+            .map_err(|_| "GPU preference registry value length overflow")?;
+        let set_status = unsafe {
+            RegSetValueExW(
+                hkey,
+                value_name_w.as_ptr(),
+                0,
+                REG_SZ,
+                data_w.as_ptr().cast::<u8>(),
+                byte_len,
+            )
+        };
+        if set_status != ERROR_SUCCESS {
+            return Err(format!("RegSetValueExW failed with code {set_status}"));
+        }
+        Ok(true)
+    }
+
+    pub fn ensure_high_performance_gpu_preference(java: &Path) -> Result<bool, String> {
+        let Some(resolved) =
+            super::resolve_executable_in_paths(java, std::env::var_os("PATH").as_deref())
+        else {
+            return Ok(false);
+        };
+        let Some(normalized) = super::strip_windows_verbatim_prefix(&resolved) else {
+            return Ok(false);
+        };
+        ensure_high_performance_gpu_for_subkey(USER_GPU_PREFS_SUBKEY, &normalized)
+    }
+}
+
+#[cfg(not(windows))]
+mod gpu_pref {
+    use std::path::Path;
+    pub fn ensure_high_performance_gpu_preference(_java: &Path) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
 fn is_transient_dir_lock(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::PermissionDenied
         || matches!(error.raw_os_error(), Some(5) | Some(32))
@@ -612,6 +811,9 @@ fn launch_work(
     let launch_id=Uuid::new_v4();
     let stdout=log_dir.join(format!("minecraft-{launch_id}-stdout.log"));
     let stderr=log_dir.join(format!("minecraft-{launch_id}-stderr.log"));
+    if let Err(err) = gpu_pref::ensure_high_performance_gpu_preference(&launch.java) {
+        eprintln!("[gpu-preference] skipped for {}: {err}", launch.java.display());
+    }
     let child=tl_game::launch(&launch,&stdout,&stderr).map_err(|e|e.to_string())?;
     let pid=child.id();
     children.insert(i.id,child);
@@ -938,5 +1140,39 @@ mod tests {
             format_archive_rename_error(&other),
             "Unable to archive instance: missing"
         );
+    }
+
+    #[test]
+    fn gpu_pref_path_normalization_and_path_resolution() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Program Files\Java\bin\java.exe"))
+                .as_deref(),
+            Some(r"C:\Program Files\Java\bin\java.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"C:\Program Files\Java\bin\java.exe"))
+                .as_deref(),
+            Some(r"C:\Program Files\Java\bin\java.exe")
+        );
+        assert!(strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\java.exe")).is_none());
+
+        let base = std::env::temp_dir().join(format!("tl-gpu-pref-path-{}", Uuid::new_v4()));
+        let bin = base.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let fake_java = bin.join("java.exe");
+        fs::write(&fake_java, b"fake").unwrap();
+
+        let path_env = std::env::join_paths([&bin]).unwrap();
+        let resolved_bare = resolve_executable_in_paths(Path::new("java"), Some(&path_env)).unwrap();
+        assert_eq!(
+            resolved_bare.file_name().and_then(|n| n.to_str()),
+            Some("java.exe")
+        );
+        let resolved_abs = resolve_executable_in_paths(&fake_java, None).unwrap();
+        assert_eq!(
+            resolved_abs.file_name().and_then(|n| n.to_str()),
+            Some("java.exe")
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }
